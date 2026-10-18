@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths xmlns:android="http://schemas.android.com/apk/res/android">
+    <external-path
+        name="external_storage"
+        path="." />
+    <external-media-path
+        name="external_media_vault"
+        path="vault/.nomedia/" />
+    <external-files-path
+        name="app_external_files"
+        path="." />
+    <files-path
+        name="internal_vault"
+        path="vault/" />
+    <cache-path
+        name="shared_cache"
+        path="." />
+</paths>

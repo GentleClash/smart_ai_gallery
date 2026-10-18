@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Smart AI Gallery</string>
+    <string name="nav_timeline">Timeline</string>
+    <string name="nav_folders">Folders</string>
+    <string name="nav_favorites">Favorites</string>
+    <string name="nav_ai_albums">AI Albums</string>
+    <string name="nav_vault">Vault</string>
+    <string name="nav_trash">Trash</string>
+
+    <string name="picker_mode_banner">Picker Mode Active — Select media to return to calling app</string>
+    <string name="permission_banner_title">Full Media &amp; OneUI Storage Access</string>
+    <string name="permission_banner_desc">Grant MANAGE_EXTERNAL_STORAGE for silent instant Vault &amp; Trash transfers without OS dialogs.</string>
+    <string name="action_grant_access">Grant Access</string>
+    <string name="action_scan_media">Sync &amp; Hash Media</string>
+
+    <string name="viewer_locate_in_folder">Locate in Folder</string>
+    <string name="viewer_exif_inspector">EXIF &amp; Hash Inspector</string>
+    <string name="viewer_move_to_vault">Move to Private Vault</string>
+    <string name="viewer_restore_from_vault">Restore to Public Gallery</string>
+    <string name="viewer_move_to_trash">Move to Trash</string>
+    <string name="viewer_share">Share</string>
+    <string name="viewer_edit">Edit</string>
+    <string name="viewer_open_with">Open With…</string>
+    <string name="viewer_file_ops">File Operations</string>
+
+    <string name="vault_title">Biometric Private Vault</string>
+    <string name="vault_subtitle">Zero-reindex .nomedia isolation — xxHash64 &amp; AI vectors stay intact</string>
+    <string name="vault_unlock_biometric">Unlock with Biometrics</string>
+    <string name="vault_unlock_pin">Unlock with Vault PIN</string>
+
+    <string name="trash_title">Two-Stage Trash Bin</string>
+    <string name="trash_subtitle">Items auto-purge after 30 days. Embeddings remain preserved until permanent purge.</string>
+    <string name="trash_restore_all">Restore Selected</string>
+    <string name="trash_empty_now">Purge Permanently</string>
+</resources>
