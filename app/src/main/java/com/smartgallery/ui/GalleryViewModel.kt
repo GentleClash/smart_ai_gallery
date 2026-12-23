@@ -4,7 +4,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.smartgallery.core.security.VaultAuthManager
-import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
@@ -23,18 +22,23 @@ enum class GalleryTab {
     TIMELINE,
     FOLDERS,
     FAVORITES,
-    AI_VIRTUAL_ALBUMS,
+    LIBRARY
+}
+
+enum class LibrarySection {
+    HOME,
     VAULT,
     TRASH
 }
 
 data class GalleryUiState(
     val activeTab: GalleryTab = GalleryTab.TIMELINE,
-    val gridColumns: Int = 3,                     // FR-1.1: Pinch-to-zoom 2..6 columns
-    val selectedFolder: String? = null,           // Inside Folders tab
-    val highlightedFileHash: String? = null,      // Set by "Locate in Folder" (FR-1.3)
-    val virtualAlbumDomain: Int = 0,              // 0 = 3D Human/Cosplay, 1 = 2D Illustrations
+    val librarySection: LibrarySection = LibrarySection.HOME,
+    val gridColumns: Int = 3,                     // Pinch-to-zoom 2..6 columns
+    val selectedFolder: String? = null,           // Inside Albums tab
+    val highlightedFileHash: String? = null,      // Set by "Show in album"
     val searchQuery: String = "",
+    val isSearchActive: Boolean = false,
     val activeViewerMedia: MediaFileEntity? = null,
     val activeViewerList: List<MediaFileEntity> = emptyList(),
     val activeExifMetadata: ExifMetadata? = null,
@@ -48,8 +52,7 @@ data class GalleryUiState(
 @OptIn(ExperimentalCoroutinesApi::class)
 class GalleryViewModel(
     private val repository: GalleryRepository,
-    private val vaultAuthManager: VaultAuthManager,
-    private val database: SmartGalleryDatabase
+    private val vaultAuthManager: VaultAuthManager
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(GalleryUiState())
@@ -82,12 +85,6 @@ class GalleryViewModel(
     val favoriteMedia: StateFlow<List<MediaFileEntity>> = repository.favoriteMedia
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val virtualAlbumMedia: StateFlow<List<MediaFileEntity>> = _uiState
-        .flatMapLatest { state ->
-            repository.observeMediaByDomain(state.virtualAlbumDomain)
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val vaultMedia: StateFlow<List<MediaFileEntity>> = repository.vaultMedia
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -108,25 +105,40 @@ class GalleryViewModel(
                 _uiState.update { it.copy(isCustomPinConfigured = configured) }
             }
         }
-        viewModelScope.launch {
-            SmartGalleryDatabase.ensureInitialSeedIfEmpty(database.galleryDao())
-            syncMediaStore()
-        }
+        syncMediaStore()
     }
 
     fun selectTab(tab: GalleryTab) {
         _uiState.update {
             it.copy(
                 activeTab = tab,
+                librarySection = if (tab == GalleryTab.LIBRARY) LibrarySection.HOME else it.librarySection,
                 selectedFolder = if (tab != GalleryTab.FOLDERS) null else it.selectedFolder,
+                highlightedFileHash = null,
+                isSearchActive = if (tab != GalleryTab.TIMELINE) false else it.isSearchActive
+            )
+        }
+    }
+
+    fun openLibrarySection(section: LibrarySection) {
+        _uiState.update {
+            it.copy(
+                activeTab = GalleryTab.LIBRARY,
+                librarySection = section,
                 highlightedFileHash = null
             )
         }
     }
 
-    /**
-     * FR-1.1: Pinch-to-change column counts bounded strictly to [2..6].
-     */
+    fun setSearchActive(active: Boolean) {
+        _uiState.update {
+            it.copy(
+                isSearchActive = active,
+                searchQuery = if (!active) "" else it.searchQuery
+            )
+        }
+    }
+
     fun setGridColumns(columns: Int) {
         val clamped = columns.coerceIn(2, 6)
         _uiState.update { it.copy(gridColumns = clamped) }
@@ -144,10 +156,6 @@ class GalleryViewModel(
                 highlightedFileHash = null
             )
         }
-    }
-
-    fun setVirtualAlbumDomain(domain: Int) {
-        _uiState.update { it.copy(virtualAlbumDomain = domain) }
     }
 
     fun openMediaViewer(media: MediaFileEntity, mediaList: List<MediaFileEntity> = listOf(media)) {
@@ -180,10 +188,6 @@ class GalleryViewModel(
         }
     }
 
-    /**
-     * FR-1.3: "Locate in Folder" — jumps directly to the physical directory containing
-     * the image from any AI search, timeline, or face cluster, scrolls to it, and highlights it.
-     */
     fun locateInFolder(media: MediaFileEntity) {
         _uiState.update {
             it.copy(
@@ -192,8 +196,7 @@ class GalleryViewModel(
                 activeExifMetadata = null,
                 activeTab = GalleryTab.FOLDERS,
                 selectedFolder = media.folderName,
-                highlightedFileHash = media.fileHash,
-                statusBannerMessage = "Located in /${media.folderName} (xxHash64: ${media.fileHash.take(8)}…)"
+                highlightedFileHash = media.fileHash
             )
         }
     }
@@ -229,30 +232,28 @@ class GalleryViewModel(
         }
     }
 
-    // =========================================================================
-    // FR-1.3: File Operations (Move, Copy, Rename, Duplicate)
-    // =========================================================================
-
     fun moveFileToFolder(fileHash: String, targetFolderName: String) {
+        val cleanFolder = targetFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        if (cleanFolder.isEmpty()) return
         viewModelScope.launch {
-            if (repository.moveFileToFolder(fileHash, targetFolderName)) {
+            if (repository.moveFileToFolder(fileHash, cleanFolder)) {
                 _uiState.update { state ->
                     val updatedList = state.activeViewerList.map {
-                        if (it.fileHash == fileHash) it.copy(folderName = targetFolderName) else it
+                        if (it.fileHash == fileHash) it.copy(folderName = cleanFolder) else it
                     }
                     state.copy(
                         activeViewerMedia = if (state.activeViewerMedia?.fileHash == fileHash) {
-                            state.activeViewerMedia.copy(folderName = targetFolderName)
+                            state.activeViewerMedia.copy(folderName = cleanFolder)
                         } else {
                             state.activeViewerMedia
                         },
                         activeViewerList = updatedList,
-                        statusBannerMessage = "Moved to $targetFolderName • xxHash64 preserved (0 AI re-index)"
+                        statusBannerMessage = "Moved to $cleanFolder"
                     )
                 }
             } else {
                 _uiState.update {
-                    it.copy(statusBannerMessage = "Failed to move file — check storage permissions.")
+                    it.copy(statusBannerMessage = "Couldn't move file. Check storage permissions.")
                 }
             }
         }
@@ -262,40 +263,38 @@ class GalleryViewModel(
         viewModelScope.launch {
             if (repository.renameFile(fileHash, newName)) {
                 _uiState.update {
-                    it.copy(statusBannerMessage = "Renamed to $newName • xxHash64 & embeddings intact")
+                    it.copy(statusBannerMessage = "Renamed to $newName")
                 }
             } else {
                 _uiState.update {
-                    it.copy(statusBannerMessage = "Could not rename file (name may already exist or permission denied).")
+                    it.copy(statusBannerMessage = "Couldn't rename file. Name may already exist.")
                 }
             }
         }
     }
 
     fun duplicateOrCopyFile(fileHash: String, targetFolderName: String? = null) {
+        val cleanFolder = targetFolderName?.trim()?.replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            ?.takeIf { it.isNotEmpty() }
         viewModelScope.launch {
-            val newHash = repository.copyOrDuplicateFile(fileHash, targetFolderName)
+            val newHash = repository.copyOrDuplicateFile(fileHash, cleanFolder)
             if (newHash != null) {
                 _uiState.update {
                     it.copy(
-                        statusBannerMessage = if (targetFolderName != null) {
-                            "Copied to $targetFolderName (Hash: ${newHash.take(8)}…)"
+                        statusBannerMessage = if (cleanFolder != null) {
+                            "Copied to $cleanFolder"
                         } else {
-                            "Duplicated media (Hash: ${newHash.take(8)}…)"
+                            "Saved a copy"
                         }
                     )
                 }
             } else {
                 _uiState.update {
-                    it.copy(statusBannerMessage = "Failed to copy/duplicate file.")
+                    it.copy(statusBannerMessage = "Couldn't copy file.")
                 }
             }
         }
     }
-
-    // =========================================================================
-    // FR-1.4: Two-Stage Trash Bin
-    // =========================================================================
 
     fun moveMediaToTrash(fileHash: String) {
         viewModelScope.launch {
@@ -305,7 +304,7 @@ class GalleryViewModel(
                 state.copy(
                     activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
                     activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                    statusBannerMessage = "Moved to .trash (30-day auto-purge). Embeddings preserved."
+                    statusBannerMessage = "Moved to Trash"
                 )
             }
         }
@@ -315,7 +314,7 @@ class GalleryViewModel(
         viewModelScope.launch {
             repository.restoreFromTrash(listOf(fileHash))
             _uiState.update {
-                it.copy(statusBannerMessage = "Restored from Trash with original AI tags & clusters.")
+                it.copy(statusBannerMessage = "Restored from Trash")
             }
         }
     }
@@ -324,14 +323,10 @@ class GalleryViewModel(
         viewModelScope.launch {
             repository.deletePermanently(fileHashes)
             _uiState.update {
-                it.copy(statusBannerMessage = "Permanently purged ${fileHashes.size} item(s) and vectors.")
+                it.copy(statusBannerMessage = "Deleted permanently")
             }
         }
     }
-
-    // =========================================================================
-    // FR-1.5: Biometric Private Vault (.nomedia)
-    // =========================================================================
 
     fun moveMediaToVault(fileHash: String) {
         viewModelScope.launch {
@@ -341,7 +336,7 @@ class GalleryViewModel(
                 state.copy(
                     activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
                     activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                    statusBannerMessage = "Moved to .nomedia Vault • Public MediaStore cleared • AI tags preserved"
+                    statusBannerMessage = "Moved to Private Vault"
                 )
             }
         }
@@ -355,7 +350,7 @@ class GalleryViewModel(
                 state.copy(
                     activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
                     activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                    statusBannerMessage = "Restored from Vault to public folder • 0 re-indexing needed"
+                    statusBannerMessage = "Removed from Private Vault"
                 )
             }
         }
@@ -372,13 +367,7 @@ class GalleryViewModel(
                 _uiState.update { it.copy(isVaultUnlocked = true, vaultPinError = null) }
             } else {
                 _uiState.update {
-                    it.copy(
-                        vaultPinError = if (it.isCustomPinConfigured) {
-                            "Invalid Vault PIN."
-                        } else {
-                            "Invalid Vault PIN. Set a custom PIN after unlocking."
-                        }
-                    )
+                    it.copy(vaultPinError = "Incorrect PIN")
                 }
             }
         }
@@ -387,11 +376,11 @@ class GalleryViewModel(
     fun updateVaultPin(newPin: String) {
         viewModelScope.launch {
             if (newPin.trim().length < 4) {
-                _uiState.update { it.copy(statusBannerMessage = "Vault PIN must be at least 4 digits.") }
+                _uiState.update { it.copy(statusBannerMessage = "PIN must be at least 4 digits.") }
                 return@launch
             }
             vaultAuthManager.updateVaultPin(newPin)
-            _uiState.update { it.copy(statusBannerMessage = "Vault PIN updated.") }
+            _uiState.update { it.copy(statusBannerMessage = "Vault PIN updated") }
         }
     }
 
@@ -407,7 +396,7 @@ class GalleryViewModel(
                 it.copy(
                     isScanning = false,
                     statusBannerMessage = if (added > 0) {
-                        "Indexed $added new device media file(s) via xxHash64"
+                        "Added $added new item${if (added == 1) "" else "s"}"
                     } else {
                         it.statusBannerMessage
                     }
@@ -422,12 +411,11 @@ class GalleryViewModel(
 
     class Factory(
         private val repository: GalleryRepository,
-        private val vaultAuthManager: VaultAuthManager,
-        private val database: SmartGalleryDatabase
+        private val vaultAuthManager: VaultAuthManager
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return GalleryViewModel(repository, vaultAuthManager, database) as T
+            return GalleryViewModel(repository, vaultAuthManager) as T
         }
     }
 }

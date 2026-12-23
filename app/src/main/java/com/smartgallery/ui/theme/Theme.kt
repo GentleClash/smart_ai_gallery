@@ -10,37 +10,45 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private val ObsidianColorScheme = darkColorScheme(
-    primary = Color(0xFF6366F1),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF312E81),
-    onPrimaryContainer = Color(0xFFE0E7FF),
-    secondary = Color(0xFF06B6D4),
-    onSecondary = Color(0xFF002027),
-    secondaryContainer = Color(0xFF164E63),
-    onSecondaryContainer = Color(0xFFCFFAFE),
-    tertiary = Color(0xFFF43F5E),
-    background = Color(0xFF090A0F),
-    onBackground = Color(0xFFF3F4F6),
-    surface = Color(0xFF12141D),
-    onSurface = Color(0xFFF3F4F6),
-    surfaceVariant = Color(0xFF1E2230),
-    onSurfaceVariant = Color(0xFF9CA3AF)
+private val GalleryDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF93C5FD),
+    onPrimary = Color(0xFF0A192F),
+    primaryContainer = Color(0xFF1E293B),
+    onPrimaryContainer = Color(0xFFE2E8F0),
+    secondary = Color(0xFFA1A1AA),
+    onSecondary = Color(0xFF18181B),
+    secondaryContainer = Color(0xFF27272A),
+    onSecondaryContainer = Color(0xFFF4F4F5),
+    tertiary = Color(0xFFFB7185),
+    onTertiary = Color(0xFF2D0A14),
+    background = Color(0xFF0E0E10),
+    onBackground = Color(0xFFF4F4F5),
+    surface = Color(0xFF161619),
+    onSurface = Color(0xFFF4F4F5),
+    surfaceVariant = Color(0xFF222226),
+    onSurfaceVariant = Color(0xFFA1A1AA),
+    outline = Color(0xFF3F3F46)
 )
 
 private val SmartGalleryTypography = Typography(
     headlineMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.Bold,
-        fontSize = 24.sp,
-        lineHeight = 30.sp,
-        letterSpacing = (-0.5).sp
+        fontWeight = FontWeight.SemiBold,
+        fontSize = 22.sp,
+        lineHeight = 28.sp,
+        letterSpacing = (-0.25).sp
     ),
     titleMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         fontSize = 16.sp,
         lineHeight = 22.sp
+    ),
+    titleSmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 14.sp,
+        lineHeight = 20.sp
     ),
     bodyMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -48,8 +56,20 @@ private val SmartGalleryTypography = Typography(
         fontSize = 14.sp,
         lineHeight = 20.sp
     ),
+    bodySmall = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Normal,
+        fontSize = 12.sp,
+        lineHeight = 16.sp
+    ),
+    labelMedium = TextStyle(
+        fontFamily = FontFamily.SansSerif,
+        fontWeight = FontWeight.Medium,
+        fontSize = 12.sp,
+        lineHeight = 16.sp
+    ),
     labelSmall = TextStyle(
-        fontFamily = FontFamily.Monospace,
+        fontFamily = FontFamily.SansSerif,
         fontWeight = FontWeight.Medium,
         fontSize = 11.sp,
         lineHeight = 14.sp
@@ -59,7 +79,7 @@ private val SmartGalleryTypography = Typography(
 @Composable
 fun SmartAIGalleryTheme(content: @Composable () -> Unit) {
     MaterialTheme(
-        colorScheme = ObsidianColorScheme,
+        colorScheme = GalleryDarkColorScheme,
         typography = SmartGalleryTypography,
         content = content
     )

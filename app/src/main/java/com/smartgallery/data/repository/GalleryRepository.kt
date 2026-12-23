@@ -293,14 +293,14 @@ class GalleryRepository(
             val tags = dao.getTagsForFile(fileHash)
             val faces = dao.getFacesForFile(fileHash)
 
-            var cameraMakeModel = if (file.exists()) "Unavailable (no EXIF tags)" else "Sample preview entry"
-            var lensInfo = "Unavailable"
-            var exposureInfo = "Unavailable"
+            var cameraMakeModel = ""
+            var lensInfo = ""
+            var exposureInfo = ""
             val colorSpace = when {
                 media.mimeType.contains("heic", ignoreCase = true) ||
-                    media.mimeType.contains("avif", ignoreCase = true) -> "Display P3 / HDR container"
-                media.mimeType.startsWith("video/", ignoreCase = true) -> "Video color profile"
-                else -> "sRGB (default)"
+                    media.mimeType.contains("avif", ignoreCase = true) -> "Display P3 / HDR"
+                media.mimeType.startsWith("video/", ignoreCase = true) -> "Video"
+                else -> "sRGB"
             }
 
             if (file.exists()) {
@@ -331,18 +331,18 @@ class GalleryRepository(
             }
 
             val orientationLabel = when (media.exifOrientation) {
-                ExifInterface.ORIENTATION_ROTATE_90 -> "Rotate 90° CW (EXIF 6)"
-                ExifInterface.ORIENTATION_ROTATE_180 -> "Rotate 180° (EXIF 3)"
-                ExifInterface.ORIENTATION_ROTATE_270 -> "Rotate 270° CW (EXIF 8)"
-                else -> "Normal 0° (EXIF 1)"
+                ExifInterface.ORIENTATION_ROTATE_90 -> "Rotated 90°"
+                ExifInterface.ORIENTATION_ROTATE_180 -> "Rotated 180°"
+                ExifInterface.ORIENTATION_ROTATE_270 -> "Rotated 270°"
+                else -> "Normal"
             }
 
             val stages = buildList {
-                if ((media.indexStatus and IndexStatusBitmask.CLIP_EMBEDDED) != 0) add("CLIP-512d")
-                if ((media.indexStatus and IndexStatusBitmask.WD14_TAGGED) != 0) add("WD14-ViT")
-                if ((media.indexStatus and IndexStatusBitmask.FACE_DETECTED) != 0) add("YOLOv11n+SCRFD")
+                if ((media.indexStatus and IndexStatusBitmask.CLIP_EMBEDDED) != 0) add("Visual search")
+                if ((media.indexStatus and IndexStatusBitmask.WD14_TAGGED) != 0) add("Tags")
+                if ((media.indexStatus and IndexStatusBitmask.FACE_DETECTED) != 0) add("Face detection")
                 if ((media.indexStatus and IndexStatusBitmask.FACE_EMBEDDED) != 0) {
-                    add(if (media.is2dIllustration == 1) "2D-Head-Emb" else "AdaFace-Cosplay-FP16")
+                    add(if (media.is2dIllustration == 1) "Illustration identity" else "Face identity")
                 }
             }
 
@@ -362,7 +362,7 @@ class GalleryRepository(
                 isMotionPhoto = media.isMotionPhoto == 1,
                 is10BitHeicOrAvif = media.mimeType.contains("heic", ignoreCase = true) ||
                     media.mimeType.contains("avif", ignoreCase = true),
-                indexBitmaskSummary = if (stages.isEmpty()) "Pending AI Queue (0x0)" else stages.joinToString(" • "),
+                indexBitmaskSummary = if (stages.isEmpty()) "Not indexed yet" else stages.joinToString(" • "),
                 tags = tags,
                 faceCount = faces.size
             )

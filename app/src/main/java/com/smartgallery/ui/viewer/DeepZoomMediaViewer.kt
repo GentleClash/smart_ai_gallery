@@ -2,7 +2,12 @@ package com.smartgallery.ui.viewer
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,36 +20,43 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MotionPhotosOn
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,9 +70,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
@@ -74,16 +89,15 @@ import com.smartgallery.core.media.MotionPhotoHelper
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.MediaFileEntity
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
-/**
- * FR-1.2 & FR-1.3: Deep-Zoom Media Viewer with HorizontalPager swiping.
- *
- * - High-resolution tiled region decoding via SubsamplingScaleImageView (ORIENTATION_USE_EXIF)
- * - Animated GIF / WebP / AVIF loops via Coil 3
- * - Video & extracted Android Motion Photo MP4 playback via AndroidX Media3 ExoPlayer
- * - Source Navigation ("Locate in Folder"), Copy, Move, Rename, Duplicate, EXIF Inspector,
- *   Two-Stage Trash Bin, and Biometric Private Vault transfer.
- */
+private enum class FolderPickerMode {
+    MOVE,
+    COPY
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun DeepZoomMediaViewer(
@@ -125,19 +139,26 @@ fun DeepZoomMediaViewer(
     val media = items.getOrNull(pagerState.currentPage) ?: activeMedia
     val context = LocalContext.current
     val file = remember(media.filePath) { File(media.filePath) }
+    val dateText = remember(media.dateModified) {
+        SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(media.dateModified))
+    }
+
+    var chromeVisible by remember { mutableStateOf(true) }
     var playMotionPhoto by remember(media.fileHash) { mutableStateOf(false) }
     var motionPhotoStatus by remember(media.fileHash) { mutableStateOf<String?>(null) }
-    var showFileOpsDialog by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var folderPickerMode by remember { mutableStateOf<FolderPickerMode?>(null) }
+    var newFolderInput by remember { mutableStateOf("") }
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember(media.filePath) { mutableStateOf(file.nameWithoutExtension) }
+    var showTechnicalDetails by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF050608))
+            .background(Color.Black)
             .testTag("deep_zoom_media_viewer")
     ) {
-        // 1. HorizontalPager swiping through the active media collection
         HorizontalPager(
             state = pagerState,
             modifier = Modifier.fillMaxSize(),
@@ -148,16 +169,16 @@ fun DeepZoomMediaViewer(
             MediaPageSurface(
                 media = pageMedia,
                 playMotionPhoto = isCurrentPage && playMotionPhoto,
+                onTapToggleChrome = { chromeVisible = !chromeVisible },
                 onMotionPhotoStatus = { msg ->
                     if (isCurrentPage) motionPhotoStatus = msg
                 }
             )
         }
 
-        // Motion Photo status toast when extraction fails or is preparing
         motionPhotoStatus?.let { status ->
             Surface(
-                color = Color.Black.copy(alpha = 0.78f),
+                color = Color.Black.copy(alpha = 0.72f),
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .align(Alignment.Center)
@@ -166,170 +187,241 @@ fun DeepZoomMediaViewer(
                 Text(
                     text = status,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFFFBBF24),
+                    color = Color.White,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
                 )
             }
         }
 
-        // 2. Top Overlay Controls (Back, Title, Motion Photo Toggle, Favorite, EXIF Inspector)
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.65f))
-                .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        // Top overlay bar
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("viewer_back_button")
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White
-                )
-            }
-
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = file.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
-                    maxLines = 1
-                )
-                Text(
-                    text = "${pagerState.currentPage + 1}/${items.size} • ${media.width}×${media.height} • /${media.folderName}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF9CA3AF)
-                )
-            }
-
-            if (media.isMotionPhoto == 1 && !media.mimeType.startsWith("video/", ignoreCase = true)) {
                 IconButton(
-                    onClick = {
-                        motionPhotoStatus = null
-                        playMotionPhoto = !playMotionPhoto
-                    },
-                    modifier = Modifier.testTag("viewer_motion_photo_toggle")
+                    onClick = onBack,
+                    modifier = Modifier.testTag("viewer_back_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Default.MotionPhotosOn,
-                        contentDescription = "Toggle Motion Photo",
-                        tint = if (playMotionPhoto) Color(0xFFFBBF24) else Color.White
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Back",
+                        tint = Color.White
                     )
                 }
-            }
 
-            IconButton(
-                onClick = { onToggleFavorite(media) },
-                modifier = Modifier.testTag("viewer_favorite_button")
-            ) {
-                Icon(
-                    imageVector = if (media.isFavorite == 1) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                    contentDescription = "Toggle Favorite",
-                    tint = if (media.isFavorite == 1) Color(0xFFF43F5E) else Color.White
-                )
-            }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = dateText,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${media.folderName} • ${pagerState.currentPage + 1} / ${items.size}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-            IconButton(
-                onClick = { onOpenExifInspector(media) },
-                modifier = Modifier.testTag("viewer_exif_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Info,
-                    contentDescription = "EXIF & Hash Inspector",
-                    tint = Color(0xFF38BDF8)
-                )
+                if (media.isMotionPhoto == 1 && !media.mimeType.startsWith("video/", ignoreCase = true)) {
+                    IconButton(
+                        onClick = {
+                            motionPhotoStatus = null
+                            playMotionPhoto = !playMotionPhoto
+                        },
+                        modifier = Modifier.testTag("viewer_motion_photo_toggle")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.MotionPhotosOn,
+                            contentDescription = "Motion photo",
+                            tint = if (playMotionPhoto) MaterialTheme.colorScheme.primary else Color.White
+                        )
+                    }
+                }
+
+                IconButton(
+                    onClick = { onToggleFavorite(media) },
+                    modifier = Modifier.testTag("viewer_favorite_button")
+                ) {
+                    Icon(
+                        imageVector = if (media.isFavorite == 1) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Favorite",
+                        tint = if (media.isFavorite == 1) MaterialTheme.colorScheme.tertiary else Color.White
+                    )
+                }
             }
         }
 
-        // 3. Bottom Action Bar (Locate in Folder, File Ops, Vault, Share/Open With, Trash)
-        Column(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.78f))
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 10.dp)
+        // Single clean bottom bar (5 even icon + label actions)
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilledTonalButton(
-                    onClick = { onLocateInFolder(media) },
-                    modifier = Modifier.testTag("viewer_locate_in_folder_button")
-                ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null)
-                    Text(" Locate in Folder", style = MaterialTheme.typography.labelSmall)
-                }
-
-                FilledTonalButton(
-                    onClick = { showFileOpsDialog = true },
-                    modifier = Modifier.testTag("viewer_file_ops_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.DriveFileMove, contentDescription = null)
-                    Text(" File Ops", style = MaterialTheme.typography.labelSmall)
-                }
-
-                if (media.isPrivate == 0) {
-                    FilledTonalButton(
-                        onClick = { onMoveToVault(media) },
-                        modifier = Modifier.testTag("viewer_move_to_vault_button")
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null)
-                        Text(" Move to Vault", style = MaterialTheme.typography.labelSmall)
-                    }
-                } else {
-                    FilledTonalButton(
-                        onClick = { onRestoreFromVault(media) },
-                        modifier = Modifier.testTag("viewer_restore_vault_button")
-                    ) {
-                        Icon(Icons.Default.LockOpen, contentDescription = null)
-                        Text(" Restore Public", style = MaterialTheme.typography.labelSmall)
-                    }
-                }
-
-                IconButton(
-                    onClick = { SystemIntentHandler.shareMedia(context, media) },
-                    modifier = Modifier.testTag("viewer_share_button")
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = "Share", tint = Color.White)
-                }
-
-                IconButton(
-                    onClick = { SystemIntentHandler.editMedia(context, media) },
-                    modifier = Modifier.testTag("viewer_edit_button")
-                ) {
-                    Icon(Icons.Default.Edit, contentDescription = "Edit", tint = Color.White)
-                }
-
-                IconButton(
-                    onClick = { SystemIntentHandler.openWithExternalApp(context, media) },
-                    modifier = Modifier.testTag("viewer_open_with_button")
-                ) {
-                    Icon(Icons.AutoMirrored.Filled.OpenInNew, contentDescription = "Open With", tint = Color.White)
-                }
-
-                IconButton(
-                    onClick = { onMoveToTrash(media) },
-                    modifier = Modifier.testTag("viewer_trash_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DeleteOutline,
-                        contentDescription = "Move to Trash",
-                        tint = Color(0xFFF43F5E)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
+                        )
                     )
-                }
+                    .navigationBarsPadding()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ViewerActionItem(
+                    icon = Icons.Default.Share,
+                    label = "Share",
+                    onClick = { SystemIntentHandler.shareMedia(context, media) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("viewer_share_button")
+                )
+                ViewerActionItem(
+                    icon = Icons.Default.Edit,
+                    label = "Edit",
+                    onClick = { SystemIntentHandler.editMedia(context, media) },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("viewer_edit_button")
+                )
+                ViewerActionItem(
+                    icon = Icons.Default.Info,
+                    label = "Info",
+                    onClick = {
+                        showTechnicalDetails = false
+                        onOpenExifInspector(media)
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("viewer_exif_button")
+                )
+                ViewerActionItem(
+                    icon = Icons.Default.DeleteOutline,
+                    label = "Trash",
+                    onClick = { onMoveToTrash(media) },
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("viewer_trash_button")
+                )
+                ViewerActionItem(
+                    icon = Icons.Default.MoreVert,
+                    label = "More",
+                    onClick = { showMoreSheet = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("viewer_more_button")
+                )
             }
         }
     }
 
-    // EXIF & Content Hash Inspector Bottom Sheet (FR-1.3 & Section 7.3)
+    // "More" options bottom sheet
+    if (showMoreSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showMoreSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp)
+            ) {
+                Text(
+                    text = file.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+
+                SheetActionRow(
+                    icon = Icons.Default.FolderOpen,
+                    label = "Show in album (${media.folderName})",
+                    onClick = {
+                        showMoreSheet = false
+                        onLocateInFolder(media)
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                    label = "Move to album",
+                    onClick = {
+                        showMoreSheet = false
+                        newFolderInput = ""
+                        folderPickerMode = FolderPickerMode.MOVE
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.Default.ContentCopy,
+                    label = "Copy to album",
+                    onClick = {
+                        showMoreSheet = false
+                        newFolderInput = ""
+                        folderPickerMode = FolderPickerMode.COPY
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.Default.ContentCopy,
+                    label = "Save a copy",
+                    onClick = {
+                        showMoreSheet = false
+                        onDuplicate(media)
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.Default.DriveFileRenameOutline,
+                    label = "Rename",
+                    onClick = {
+                        showMoreSheet = false
+                        showRenameDialog = true
+                    }
+                )
+                SheetActionRow(
+                    icon = if (media.isPrivate == 0) Icons.Default.Lock else Icons.Default.LockOpen,
+                    label = if (media.isPrivate == 0) "Move to Private Vault" else "Remove from Private Vault",
+                    onClick = {
+                        showMoreSheet = false
+                        if (media.isPrivate == 0) onMoveToVault(media) else onRestoreFromVault(media)
+                    }
+                )
+                SheetActionRow(
+                    icon = Icons.AutoMirrored.Filled.OpenInNew,
+                    label = "Open with…",
+                    onClick = {
+                        showMoreSheet = false
+                        SystemIntentHandler.openWithExternalApp(context, media)
+                    }
+                )
+            }
+        }
+    }
+
+    // Details bottom sheet (clean info first, technical fields collapsed)
     if (exifMetadata != null) {
         ModalBottomSheet(
             onDismissRequest = onDismissExifInspector,
@@ -338,136 +430,186 @@ fun DeepZoomMediaViewer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp)
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
             ) {
                 Text(
-                    text = "Non-Destructive EXIF & xxHash64 Inspector",
+                    text = "Details",
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Spacer(modifier = Modifier.height(10.dp))
-                ExifRow("xxHash64 (Primary Key)", exifMetadata.fileHash)
-                ExifRow("File Name", exifMetadata.fileName)
-                ExifRow("Folder Path", exifMetadata.filePath)
-                ExifRow("Resolution & Size", "${exifMetadata.resolution} • ${exifMetadata.fileSizeFormatted}")
-                ExifRow("EXIF Orientation", exifMetadata.exifOrientationLabel)
-                ExifRow("Camera Body", exifMetadata.cameraMakeModel)
-                ExifRow("Lens & Focal Length", exifMetadata.lensAndFocalLength)
-                ExifRow("Exposure", exifMetadata.exposureDetails)
-                ExifRow("Color Profile", exifMetadata.colorSpace)
-                ExifRow("Motion Photo Stream", if (exifMetadata.isMotionPhoto) "Embedded MP4 Present" else "Static Frame")
-                ExifRow("AI Index Status Bitmask", exifMetadata.indexBitmaskSummary)
+                Spacer(modifier = Modifier.height(12.dp))
+
+                DetailRow("Name", exifMetadata.fileName)
+                DetailRow("Album", exifMetadata.folderName)
+                DetailRow("Size", "${exifMetadata.resolution} • ${exifMetadata.fileSizeFormatted}")
+                if (exifMetadata.cameraMakeModel.isNotBlank()) {
+                    DetailRow("Camera", exifMetadata.cameraMakeModel)
+                }
+                if (exifMetadata.lensAndFocalLength.isNotBlank()) {
+                    DetailRow("Lens", exifMetadata.lensAndFocalLength)
+                }
+                if (exifMetadata.exposureDetails.isNotBlank()) {
+                    DetailRow("Exposure", exifMetadata.exposureDetails)
+                }
+                if (exifMetadata.isMotionPhoto) {
+                    DetailRow("Type", "Motion photo")
+                }
 
                 if (exifMetadata.tags.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Preserved WD14 Character & General Tags:",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF38BDF8)
+                        text = "Tags",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         modifier = Modifier.padding(top = 6.dp)
                     ) {
                         exifMetadata.tags.forEach { tag ->
                             AssistChip(
                                 onClick = {},
-                                label = {
-                                    Text("${tag.tagName} (${(tag.confidence * 100).toInt()}%)")
-                                }
+                                label = { Text(tag.tagName.replace('_', ' ')) }
                             )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(24.dp))
+
+                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showTechnicalDetails = !showTechnicalDetails }
+                        .padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Technical details",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Icon(
+                        imageVector = if (showTechnicalDetails) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                if (showTechnicalDetails) {
+                    DetailRow("Path", exifMetadata.filePath)
+                    DetailRow("Format", exifMetadata.mimeType)
+                    DetailRow("Color", exifMetadata.colorSpace)
+                    DetailRow("Orientation", exifMetadata.exifOrientationLabel)
+                    DetailRow("Content hash", exifMetadata.fileHash)
+                    DetailRow("Indexing", exifMetadata.indexBitmaskSummary)
+                }
             }
         }
     }
 
-    // File Operations Dialog (Copy, Move, Rename, Duplicate)
-    if (showFileOpsDialog) {
-        val targetFolders = (availableFolders + listOf("Camera", "CosplayShoots", "Illustrations_2D", "ReferenceBoard"))
+    // Real Album Picker Sheet for Move / Copy (no hardcoded fake folders)
+    folderPickerMode?.let { mode ->
+        val realDestinations = availableFolders
             .distinct()
-            .filter { it != media.folderName }
+            .filter { it != media.folderName && it != "Vault (.nomedia)" }
+            .sorted()
 
-        AlertDialog(
-            onDismissRequest = { showFileOpsDialog = false },
-            title = { Text("File Operations (Zero AI Re-Index)") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "xxHash64 (${media.fileHash.take(12)}…) links embeddings by content hash. Moving or renaming updates SQLite paths instantaneously.",
-                        style = MaterialTheme.typography.bodyMedium
+        ModalBottomSheet(
+            onDismissRequest = { folderPickerMode = null },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = if (mode == FolderPickerMode.MOVE) "Move to album" else "Copy to album",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = newFolderInput,
+                        onValueChange = { newFolderInput = it },
+                        label = { Text("New album name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
                     )
-                    OutlinedButton(
+                    Button(
+                        enabled = newFolderInput.isNotBlank(),
                         onClick = {
-                            showFileOpsDialog = false
-                            showRenameDialog = true
-                        },
-                        modifier = Modifier.fillMaxWidth()
+                            val name = newFolderInput.trim()
+                            folderPickerMode = null
+                            if (mode == FolderPickerMode.MOVE) onMoveToFolder(media, name)
+                            else onCopyToFolder(media, name)
+                        }
                     ) {
-                        Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null)
-                        Text(" Rename File")
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
                     }
-                    OutlinedButton(
-                        onClick = {
-                            showFileOpsDialog = false
-                            onDuplicate(media)
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.ContentCopy, contentDescription = null)
-                        Text(" Duplicate in Current Folder")
-                    }
+                }
+
+                if (realDestinations.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
                     Text(
-                        text = "Move or Copy to Folder:",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.secondary
+                        text = "Existing albums",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp)
                     )
-                    targetFolders.forEach { folder ->
+                    realDestinations.forEach { folder ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    folderPickerMode = null
+                                    if (mode == FolderPickerMode.MOVE) onMoveToFolder(media, folder)
+                                    else onCopyToFolder(media, folder)
+                                }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            FilledTonalButton(
-                                onClick = {
-                                    showFileOpsDialog = false
-                                    onMoveToFolder(media, folder)
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Move → $folder")
-                            }
-                            OutlinedButton(
-                                onClick = {
-                                    showFileOpsDialog = false
-                                    onCopyToFolder(media, folder)
-                                },
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Text("Copy → $folder")
-                            }
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = folder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showFileOpsDialog = false }) {
-                    Text("Close")
-                }
             }
-        )
+        }
     }
 
     if (showRenameDialog) {
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Media File") },
+            title = { Text("Rename") },
             text = {
                 OutlinedTextField(
                     value = renameInput,
                     onValueChange = { renameInput = it },
-                    label = { Text("New file name") },
+                    label = { Text("File name") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -479,7 +621,7 @@ fun DeepZoomMediaViewer(
                         onRename(media, renameInput)
                     }
                 ) {
-                    Text("Save Rename")
+                    Text("Save")
                 }
             },
             dismissButton = {
@@ -492,9 +634,72 @@ fun DeepZoomMediaViewer(
 }
 
 @Composable
+private fun ViewerActionItem(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = Color.White
+) {
+    Column(
+        modifier = modifier
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            )
+            .padding(vertical = 6.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = tint,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.height(4.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = tint,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun SheetActionRow(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 20.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.size(22.dp)
+        )
+        Spacer(modifier = Modifier.width(16.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
 private fun MediaPageSurface(
     media: MediaFileEntity,
     playMotionPhoto: Boolean,
+    onTapToggleChrome: () -> Unit,
     onMotionPhotoStatus: (String?) -> Unit
 ) {
     val context = LocalContext.current
@@ -504,10 +709,9 @@ private fun MediaPageSurface(
 
     LaunchedEffect(playMotionPhoto, media.filePath) {
         if (playMotionPhoto && !isVideo && file.exists()) {
-            onMotionPhotoStatus("Extracting embedded Motion Photo stream…")
             val mp4 = MotionPhotoHelper.extractMotionPhotoVideo(context, file, media.fileHash)
             extractedMotionMp4 = mp4
-            onMotionPhotoStatus(if (mp4 == null) "No embedded MP4 stream found in this file." else null)
+            onMotionPhotoStatus(if (mp4 == null) "Couldn't play motion photo clip." else null)
         } else {
             extractedMotionMp4 = null
             onMotionPhotoStatus(null)
@@ -529,7 +733,13 @@ private fun MediaPageSurface(
                 AsyncImage(
                     model = file,
                     contentDescription = file.name,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onTapToggleChrome
+                        )
                 )
             }
 
@@ -541,10 +751,12 @@ private fun MediaPageSurface(
                             setMinimumDpi(40)
                             setDoubleTapZoomDpi(120)
                             setImage(ImageSource.uri(Uri.fromFile(file)))
+                            setOnClickListener { onTapToggleChrome() }
                             tag = file.absolutePath
                         }
                     },
                     update = { view ->
+                        view.setOnClickListener { onTapToggleChrome() }
                         if (view.tag != file.absolutePath) {
                             view.orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
                             view.setImage(ImageSource.uri(Uri.fromFile(file)))
@@ -559,48 +771,31 @@ private fun MediaPageSurface(
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onTapToggleChrome
+                        )
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(20.dp)) {
-                            Text(
-                                text = file.name,
-                                style = MaterialTheme.typography.headlineMedium,
-                                color = Color.White
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = "Tiled Region Decoder (SubsamplingScaleImageView) • ${media.width}×${media.height}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFF38BDF8)
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "xxHash64: ${media.fileHash}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF9CA3AF)
-                            )
-                            Text(
-                                text = "Path: ${media.filePath}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color(0xFF9CA3AF)
-                            )
-                        }
-                    }
+                    Text(
+                        text = "File not available",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "It may have been moved or deleted outside the app.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.7f)
+                    )
                 }
             }
         }
     }
 }
 
-/**
- * FR-1.6 Inbound: External ACTION_VIEW media viewer for content:// or file:// URIs.
- */
 @Composable
 fun ExternalMediaViewerScreen(
     uri: Uri,
@@ -617,7 +812,7 @@ fun ExternalMediaViewerScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF050608))
+            .background(Color.Black)
             .testTag("external_media_viewer")
     ) {
         when {
@@ -652,9 +847,13 @@ fun ExternalMediaViewerScreen(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .background(Color.Black.copy(alpha = 0.65f))
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                    )
+                )
                 .statusBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 4.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(onClick = onBack) {
@@ -665,14 +864,15 @@ fun ExternalMediaViewerScreen(
                 )
             }
             Text(
-                text = uri.lastPathSegment ?: "External Media",
-                style = MaterialTheme.typography.titleMedium,
+                text = uri.lastPathSegment ?: "Media",
+                style = MaterialTheme.typography.titleSmall,
                 color = Color.White,
                 maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             TextButton(onClick = onOpenGallery) {
-                Text("Open Gallery")
+                Text("Gallery", color = Color.White)
             }
         }
     }
@@ -707,24 +907,24 @@ private fun ExoPlayerSurface(uri: Uri) {
 }
 
 @Composable
-private fun ExifRow(label: String, value: String) {
+private fun DetailRow(label: String, value: String) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 3.dp),
+            .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
         Text(
             text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = Color(0xFF9CA3AF),
-            modifier = Modifier.weight(0.42f)
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.weight(0.32f)
         )
         Text(
             text = value,
             style = MaterialTheme.typography.bodyMedium,
-            color = Color.White,
-            modifier = Modifier.weight(0.58f)
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(0.68f)
         )
     }
 }
