@@ -32,7 +32,7 @@ sealed class LaunchIntentMode {
 }
 
 /**
- * System-Wide Intent & OneUI Permission Handler (FR-1.6 & Section 7.1).
+ * System-Wide Intent & Android Storage Permission Handler (FR-1.6 & Section 7.1).
  */
 object SystemIntentHandler {
 
@@ -56,10 +56,14 @@ object SystemIntentHandler {
 
     /**
      * Completes an inbound ACTION_PICK / ACTION_GET_CONTENT request by returning a
-     * grant-enabled FileProvider URI to the calling app (Discord, Telegram, Chrome, etc.).
+     * grant-enabled FileProvider (or MediaStore content) URI to the calling app.
      */
     fun finishPickerWithSelection(activity: Activity, media: MediaFileEntity) {
-        val uri = resolveShareableUri(activity, media)
+        val uri = resolveShareableUri(activity, media) ?: run {
+            activity.setResult(Activity.RESULT_CANCELED)
+            activity.finish()
+            return
+        }
         val resultIntent = Intent().apply {
             data = uri
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -72,20 +76,22 @@ object SystemIntentHandler {
      * FR-1.6 Outbound: Share media via ACTION_SEND with secure FileProvider URI.
      */
     fun shareMedia(context: Context, media: MediaFileEntity) {
-        val uri = resolveShareableUri(context, media)
+        val uri = resolveShareableUri(context, media) ?: return
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = media.mimeType
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Share via"))
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Share via"))
+        }
     }
 
     /**
      * FR-1.6 Outbound: Launch external editor via ACTION_EDIT.
      */
     fun editMedia(context: Context, media: MediaFileEntity) {
-        val uri = resolveShareableUri(context, media)
+        val uri = resolveShareableUri(context, media) ?: return
         val editIntent = Intent(Intent.ACTION_EDIT).apply {
             setDataAndType(uri, media.mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -99,7 +105,7 @@ object SystemIntentHandler {
      * FR-1.6 Outbound: "Open With..." external viewer/app via ACTION_VIEW + FileProvider.
      */
     fun openWithExternalApp(context: Context, media: MediaFileEntity) {
-        val uri = resolveShareableUri(context, media)
+        val uri = resolveShareableUri(context, media) ?: return
         val openIntent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, media.mimeType)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -110,12 +116,31 @@ object SystemIntentHandler {
     }
 
     /**
-     * Section 7.1: Check & request MANAGE_EXTERNAL_STORAGE / ACTION_REQUEST_MANAGE_MEDIA
-     * for silent instant Vault and Trash operations on Samsung OneUI.
+     * Returns the correct MediaStore content collection URI for images vs. videos.
+     */
+    fun mediaStoreCollectionUri(mimeType: String): Uri {
+        return if (mimeType.startsWith("video/", ignoreCase = true)) {
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+        } else {
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+        }
+    }
+
+    /**
+     * Check & request MANAGE_EXTERNAL_STORAGE / ACTION_REQUEST_MANAGE_MEDIA
+     * for silent instant Vault and Trash operations across Android 11-16+.
      */
     fun hasAllFilesAccess(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
+        } else {
+            true
+        }
+    }
+
+    fun canManageMedia(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            MediaStore.canManageMedia(context)
         } else {
             true
         }
@@ -128,7 +153,9 @@ object SystemIntentHandler {
                 Uri.parse("package:${context.packageName}")
             )
             runCatching { context.startActivity(intent) }.onFailure {
-                context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                runCatching {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                }
             }
         }
     }
@@ -143,19 +170,20 @@ object SystemIntentHandler {
         }
     }
 
-    private fun resolveShareableUri(context: Context, media: MediaFileEntity): Uri {
+    private fun resolveShareableUri(context: Context, media: MediaFileEntity): Uri? {
         val file = File(media.filePath)
         if (file.exists()) {
-            return runCatching {
+            val providerUri = runCatching {
                 FileProvider.getUriForFile(
                     context,
                     "${context.packageName}.fileprovider",
                     file
                 )
-            }.getOrElse { Uri.fromFile(file) }
+            }.getOrNull()
+            if (providerUri != null) return providerUri
         }
         return media.mediaStoreId?.let { id ->
-            ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
-        } ?: Uri.parse("file://${media.filePath}")
+            ContentUris.withAppendedId(mediaStoreCollectionUri(media.mimeType), id)
+        }
     }
 }

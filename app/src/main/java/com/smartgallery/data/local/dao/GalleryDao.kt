@@ -94,11 +94,20 @@ interface GalleryDao {
     @Query(
         """
         SELECT * FROM media_files
-        WHERE is_trashed = 1
+        WHERE is_trashed = 1 AND is_private = 0
         ORDER BY trashed_at DESC
         """
     )
     fun observeTrashedMedia(): Flow<List<MediaFileEntity>>
+
+    @Query(
+        """
+        SELECT * FROM media_files
+        WHERE is_trashed = 1
+        ORDER BY trashed_at DESC
+        """
+    )
+    fun observeAllTrashedMedia(): Flow<List<MediaFileEntity>>
 
     @Query(
         """
@@ -112,11 +121,45 @@ interface GalleryDao {
     @Query(
         """
         UPDATE media_files
+        SET is_trashed = 1,
+            trashed_at = :timestamp,
+            media_store_id = NULL,
+            original_folder_path = COALESCE(original_folder_path, file_path),
+            file_path = :trashFilePath
+        WHERE file_hash = :fileHash
+        """
+    )
+    suspend fun markMovedToTrash(
+        fileHash: String,
+        trashFilePath: String,
+        timestamp: Long = System.currentTimeMillis()
+    )
+
+    @Query(
+        """
+        UPDATE media_files
         SET is_trashed = 0, trashed_at = NULL
         WHERE file_hash IN (:fileHashes)
         """
     )
     suspend fun restoreFromTrash(fileHashes: List<String>)
+
+    @Query(
+        """
+        UPDATE media_files
+        SET is_trashed = 0,
+            trashed_at = NULL,
+            file_path = :restoredFilePath,
+            folder_name = :restoredFolderName,
+            original_folder_path = CASE WHEN is_private = 1 THEN original_folder_path ELSE NULL END
+        WHERE file_hash = :fileHash
+        """
+    )
+    suspend fun markRestoredFromTrash(
+        fileHash: String,
+        restoredFilePath: String,
+        restoredFolderName: String
+    )
 
     @Query(
         """

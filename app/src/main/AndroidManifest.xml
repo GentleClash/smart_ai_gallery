@@ -15,7 +15,7 @@
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
         android:maxSdkVersion="29" />
 
-    <!-- OneUI Silent Instant Move to Vault/Trash without System Confirmation Popups -->
+    <!-- Silent Instant Move to Vault/Trash without System Confirmation Popups -->
     <uses-permission
         android:name="android.permission.MANAGE_EXTERNAL_STORAGE"
         tools:ignore="ScopedStorage" />
@@ -26,13 +26,14 @@
     <!-- Biometric Private Vault (FR-1.5) -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
 
-    <!-- Foreground Indexing & OneUI Freecess / Device Care Bypass (Section 7) -->
+    <!-- Foreground Indexing & Battery Optimization Exemption (Section 7) -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <application
+        android:name=".SmartGalleryApplication"
         android:allowBackup="true"
         android:label="@string/app_name"
         android:requestLegacyExternalStorage="true"

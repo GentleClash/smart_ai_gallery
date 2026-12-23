@@ -25,7 +25,7 @@ class VaultAuthManager(private val context: Context) {
 
     companion object {
         private val KEY_PIN_HASH = stringPreferencesKey("vault_pin_sha256")
-        private const val PIN_SALT = "SmartAIGallery_OneUI_Vault_Salt_v1"
+        private const val PIN_SALT = "SmartAIGallery_Vault_Salt_v1"
         private const val DEFAULT_FALLBACK_PIN = "2580"
     }
 

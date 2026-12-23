@@ -7,6 +7,9 @@ import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
 import com.smartgallery.core.hash.XxHash64
+import com.smartgallery.core.intent.SystemIntentHandler
+import com.smartgallery.core.media.MotionPhotoHelper
+import com.smartgallery.core.storage.TrashManager
 import com.smartgallery.data.local.dao.GalleryDao
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
@@ -16,18 +19,19 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.RandomAccessFile
 import java.util.Locale
 
 class GalleryRepository(
     private val context: Context,
-    private val dao: GalleryDao
+    private val dao: GalleryDao,
+    private val trashManager: TrashManager = TrashManager(context, dao)
 ) {
 
     val timelineMedia: Flow<List<MediaFileEntity>> = dao.observeTimelineMedia()
     val folders: Flow<List<FolderSummary>> = dao.observeFolders()
     val favoriteMedia: Flow<List<MediaFileEntity>> = dao.observeFavoriteMedia()
     val trashedMedia: Flow<List<MediaFileEntity>> = dao.observeTrashedMedia()
+    val allTrashedMedia: Flow<List<MediaFileEntity>> = dao.observeAllTrashedMedia()
     val vaultMedia: Flow<List<MediaFileEntity>> = dao.observeVaultMedia()
 
     fun observeFolderMedia(folderName: String): Flow<List<MediaFileEntity>> =
@@ -94,7 +98,7 @@ class GalleryRepository(
 
                         val fastHash = XxHash64.computeFastFileHash(file)
                         val exifOrientation = readExifOrientationSafe(file)
-                        val isMotion = detectSamsungMotionPhotoMarker(file)
+                        val isMotion = !mimeType.startsWith("video/") && MotionPhotoHelper.isMotionPhoto(file)
 
                         val entity = MediaFileEntity(
                             fileHash = fastHash,
@@ -137,16 +141,25 @@ class GalleryRepository(
             val media = dao.getMediaByHash(fileHash) ?: return@withContext false
             val srcFile = File(media.filePath)
             val destPath = if (srcFile.exists()) {
-                val parentRoot = srcFile.parentFile?.parentFile ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+                val parentRoot = srcFile.parentFile?.parentFile
+                    ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
                 val targetDir = File(parentRoot, targetFolderName).apply { mkdirs() }
                 val destFile = File(targetDir, srcFile.name)
-                if (srcFile.renameTo(destFile)) {
-                    destFile.absolutePath
-                } else {
+                val moved = srcFile.renameTo(destFile) || runCatching {
                     srcFile.copyTo(destFile, overwrite = true)
                     srcFile.delete()
-                    destFile.absolutePath
+                }.getOrDefault(false)
+                if (!moved) return@withContext false
+
+                if (media.isPrivate == 0) {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(srcFile.absolutePath, destFile.absolutePath),
+                        null,
+                        null
+                    )
                 }
+                destFile.absolutePath
             } else {
                 "/storage/emulated/0/Pictures/$targetFolderName/${srcFile.name}"
             }
@@ -178,7 +191,21 @@ class GalleryRepository(
 
             val destPath = if (srcFile.exists()) {
                 val destFile = File(srcFile.parentFile, finalName)
-                if (srcFile.renameTo(destFile)) destFile.absolutePath else "${srcFile.parent}/$finalName"
+                if (destFile.exists() && destFile.absolutePath != srcFile.absolutePath) {
+                    return@withContext false
+                }
+                if (!srcFile.renameTo(destFile)) {
+                    return@withContext false
+                }
+                if (media.isPrivate == 0) {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(srcFile.absolutePath, destFile.absolutePath),
+                        null,
+                        null
+                    )
+                }
+                destFile.absolutePath
             } else {
                 "${srcFile.parent ?: "/storage/emulated/0/DCIM/Camera"}/$finalName"
             }
@@ -207,42 +234,57 @@ class GalleryRepository(
         val ext = srcFile.extension.ifEmpty { "jpg" }
         val newFileName = "${baseName}_copy_${copyTimestamp % 10000}.$ext"
 
-        val newPath = if (srcFile.exists()) {
+        val (newPath, contentHash) = if (srcFile.exists()) {
             val targetDir = if (targetFolderName != null) {
                 File(srcFile.parentFile?.parentFile ?: srcFile.parentFile, targetFolderName).apply { mkdirs() }
             } else {
                 srcFile.parentFile ?: context.filesDir
             }
             val destFile = File(targetDir, newFileName)
-            srcFile.copyTo(destFile, overwrite = true)
-            destFile.absolutePath
+            val copied = runCatching {
+                srcFile.copyTo(destFile, overwrite = false)
+                true
+            }.getOrDefault(false)
+            if (!copied) return@withContext null
+
+            if (media.isPrivate == 0) {
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(destFile.absolutePath),
+                    arrayOf(media.mimeType),
+                    null
+                )
+            }
+            // Compute the canonical xxHash64 of the copied file for hash-persistent identity
+            destFile.absolutePath to XxHash64.computeFastFileHash(destFile)
         } else {
-            "/storage/emulated/0/Pictures/$folder/$newFileName"
+            val virtualPath = "/storage/emulated/0/Pictures/$folder/$newFileName"
+            val sampleHash = XxHash64.formatHex(
+                XxHash64.hashBytes("$fileHash:$virtualPath:$copyTimestamp".encodeToByteArray())
+            )
+            virtualPath to sampleHash
         }
 
-        val derivedHash = XxHash64.formatHex(
-            XxHash64.hashBytes("$fileHash:$newPath:$copyTimestamp".encodeToByteArray())
-        )
-
         val duplicateEntity = media.copy(
-            fileHash = derivedHash,
+            fileHash = contentHash,
+            mediaStoreId = null,
             filePath = newPath,
             folderName = folder,
             dateModified = copyTimestamp
         )
-        dao.insertMediaIgnore(duplicateEntity)
-
-        // Clone tags onto the duplicated asset so semantic tags stay available immediately
-        val existingTags = dao.getTagsForFile(fileHash)
-        if (existingTags.isNotEmpty()) {
-            dao.insertTags(existingTags.map { it.copy(fileHash = derivedHash) })
+        val inserted = dao.insertMediaIgnore(duplicateEntity)
+        if (inserted != -1L) {
+            val existingTags = dao.getTagsForFile(fileHash)
+            if (existingTags.isNotEmpty()) {
+                dao.insertTags(existingTags.map { it.copy(fileHash = contentHash) })
+            }
         }
-        derivedHash
+        contentHash
     }
 
     /**
      * FR-1.3 & Section 7.3: Non-destructive EXIF Inspector.
-     * Reads EXIF headers and Samsung Motion Photo markers without rewriting file bytes.
+     * Reads EXIF headers and Motion Photo markers without rewriting file bytes.
      */
     suspend fun inspectExifMetadata(fileHash: String): ExifMetadata? =
         withContext(Dispatchers.IO) {
@@ -251,13 +293,14 @@ class GalleryRepository(
             val tags = dao.getTagsForFile(fileHash)
             val faces = dao.getFacesForFile(fileHash)
 
-            var cameraMakeModel = "Samsung SM-S928B (Galaxy S24 Ultra)"
-            var lensInfo = "23mm f/1.7 OIS"
-            var exposureInfo = "1/250s • ISO 64 • 0.0 EV"
-            var colorSpace = if (media.mimeType.contains("heic") || media.mimeType.contains("avif")) {
-                "Display P3 (10-bit HDR)"
-            } else {
-                "sRGB IEC61966-2.1"
+            var cameraMakeModel = if (file.exists()) "Unavailable (no EXIF tags)" else "Sample preview entry"
+            var lensInfo = "Unavailable"
+            var exposureInfo = "Unavailable"
+            val colorSpace = when {
+                media.mimeType.contains("heic", ignoreCase = true) ||
+                    media.mimeType.contains("avif", ignoreCase = true) -> "Display P3 / HDR container"
+                media.mimeType.startsWith("video/", ignoreCase = true) -> "Video color profile"
+                else -> "sRGB (default)"
             }
 
             if (file.exists()) {
@@ -271,12 +314,18 @@ class GalleryRepository(
                     val focal = exif.getAttribute(ExifInterface.TAG_FOCAL_LENGTH)
                     val fNumber = exif.getAttribute(ExifInterface.TAG_F_NUMBER)
                     if (!focal.isNullOrEmpty() || !fNumber.isNullOrEmpty()) {
-                        lensInfo = "${focal ?: "24mm"} f/${fNumber ?: "1.8"}"
+                        lensInfo = listOfNotNull(
+                            focal?.let { "${it}mm" },
+                            fNumber?.let { "f/$it" }
+                        ).joinToString(" ")
                     }
                     val exposure = exif.getAttribute(ExifInterface.TAG_EXPOSURE_TIME)
                     val iso = exif.getAttribute(ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY)
                     if (!exposure.isNullOrEmpty() || !iso.isNullOrEmpty()) {
-                        exposureInfo = "${exposure ?: "1/120"}s • ISO ${iso ?: "100"}"
+                        exposureInfo = listOfNotNull(
+                            exposure?.let { "${it}s" },
+                            iso?.let { "ISO $it" }
+                        ).joinToString(" • ")
                     }
                 }
             }
@@ -311,7 +360,8 @@ class GalleryRepository(
                 exposureDetails = exposureInfo,
                 colorSpace = colorSpace,
                 isMotionPhoto = media.isMotionPhoto == 1,
-                is10BitHeicOrAvif = media.mimeType.contains("heic") || media.mimeType.contains("avif"),
+                is10BitHeicOrAvif = media.mimeType.contains("heic", ignoreCase = true) ||
+                    media.mimeType.contains("avif", ignoreCase = true),
                 indexBitmaskSummary = if (stages.isEmpty()) "Pending AI Queue (0x0)" else stages.joinToString(" • "),
                 tags = tags,
                 faceCount = faces.size
@@ -319,48 +369,17 @@ class GalleryRepository(
         }
 
     // =========================================================================
-    // FR-1.4: Two-Stage Trash Bin (30-Day Auto-Purge, Embeddings Intact)
+    // FR-1.4: Two-Stage Trash Bin (delegated to TrashManager)
     // =========================================================================
 
-    suspend fun moveToTrash(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        dao.moveToTrash(fileHashes, System.currentTimeMillis())
-    }
+    suspend fun moveToTrash(fileHashes: List<String>) = trashManager.moveToTrash(fileHashes)
 
-    suspend fun restoreFromTrash(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        dao.restoreFromTrash(fileHashes)
-    }
+    suspend fun restoreFromTrash(fileHashes: List<String>) = trashManager.restoreFromTrash(fileHashes)
 
-    /**
-     * Purges items whose trashed_at timestamp is older than [retentionDays] (default 30 days).
-     */
-    suspend fun purgeExpiredTrash(retentionDays: Int = 30): Int = withContext(Dispatchers.IO) {
-        val cutoff = System.currentTimeMillis() - (retentionDays * 24L * 60L * 60L * 1000L)
-        val expired = dao.getExpiredTrashedMedia(cutoff)
-        if (expired.isNotEmpty()) {
-            deletePermanently(expired.map { it.fileHash })
-        }
-        expired.size
-    }
+    suspend fun purgeExpiredTrash(retentionDays: Int = 30): Int =
+        trashManager.purgeExpiredTrash(retentionDays)
 
-    suspend fun deletePermanently(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        for (hash in fileHashes) {
-            val media = dao.getMediaByHash(hash) ?: continue
-            val file = File(media.filePath)
-            if (file.exists()) {
-                runCatching { file.delete() }
-            }
-            media.mediaStoreId?.let { id ->
-                runCatching {
-                    val uri = ContentUris.withAppendedId(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-                        id
-                    )
-                    context.contentResolver.delete(uri, null, null)
-                }
-            }
-        }
-        dao.deletePermanentlyByHashes(fileHashes)
-    }
+    suspend fun deletePermanently(fileHashes: List<String>) = trashManager.deletePermanently(fileHashes)
 
     // =========================================================================
     // FR-1.5: Biometric Private Vault (.nomedia Isolation, Zero Re-Indexing)
@@ -368,12 +387,12 @@ class GalleryRepository(
 
     /**
      * Resolves `/storage/emulated/0/Android/media/<pkg>/vault/.nomedia/`
-     * and guarantees the `.nomedia` sentinel file exists so Samsung CMH & Android MediaScanner
-     * completely ignore vaulted files.
+     * and guarantees the `.nomedia` sentinel file exists so system & OEM media indexers
+     * ignore vaulted files.
      */
+    @Suppress("DEPRECATION")
     fun getOrCreateVaultDirectory(): File {
-        val externalMediaDirs = context.externalMediaDirs
-        val baseDir = externalMediaDirs.firstOrNull() ?: context.filesDir
+        val baseDir = context.externalMediaDirs.firstOrNull() ?: context.filesDir
         val vaultDir = File(baseDir, "vault/.nomedia")
         if (!vaultDir.exists()) {
             vaultDir.mkdirs()
@@ -386,8 +405,8 @@ class GalleryRepository(
     }
 
     /**
-     * Relocates files to `/storage/emulated/0/Android/media/<pkg>/vault/.nomedia/`,
-     * deletes the public MediaStore row so Samsung CMH cannot index them, and flips
+     * Relocates files to `/storage/emulated/0/Android/media/<pkg>/vault/.nomedia/<file_hash>.<ext>`,
+     * deletes the public MediaStore row so system & OEM indexers cannot index them, and flips
      * `is_private = 1` in SQLite. Zero re-indexing required; all face/CLIP/WD14 tags stay intact.
      */
     suspend fun moveMediaToVault(fileHashes: List<String>) = withContext(Dispatchers.IO) {
@@ -397,7 +416,9 @@ class GalleryRepository(
             if (media.isPrivate == 1) continue
 
             val srcFile = File(media.filePath)
-            val targetVaultFile = File(vaultDir, srcFile.name)
+            val ext = srcFile.extension.ifEmpty { "bin" }
+            val vaultFileName = "$hash.$ext"
+            val targetVaultFile = File(vaultDir, vaultFileName)
 
             val finalVaultPath = if (srcFile.exists()) {
                 val moved = srcFile.renameTo(targetVaultFile) || runCatching {
@@ -405,16 +426,16 @@ class GalleryRepository(
                     srcFile.delete()
                     true
                 }.getOrDefault(false)
-                if (moved) targetVaultFile.absolutePath else "/storage/emulated/0/Android/media/${context.packageName}/vault/.nomedia/${srcFile.name}"
+                if (moved) targetVaultFile.absolutePath else return@withContext
             } else {
-                "/storage/emulated/0/Android/media/${context.packageName}/vault/.nomedia/${srcFile.name}"
+                File(vaultDir, vaultFileName).absolutePath
             }
 
-            // Remove public MediaStore entry so OEM gallery / CMH cannot see it
+            // Remove public MediaStore entry using the proper image/video collection URI
             media.mediaStoreId?.let { id ->
                 runCatching {
                     val uri = ContentUris.withAppendedId(
-                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        SystemIntentHandler.mediaStoreCollectionUri(media.mimeType),
                         id
                     )
                     context.contentResolver.delete(uri, null, null)
@@ -442,18 +463,20 @@ class GalleryRepository(
 
             if (vaultFile.exists()) {
                 restoredFile.parentFile?.mkdirs()
-                if (!vaultFile.renameTo(restoredFile)) {
-                    runCatching {
-                        vaultFile.copyTo(restoredFile, overwrite = true)
-                        vaultFile.delete()
-                    }
+                val restored = vaultFile.renameTo(restoredFile) || runCatching {
+                    vaultFile.copyTo(restoredFile, overwrite = true)
+                    vaultFile.delete()
+                    true
+                }.getOrDefault(false)
+
+                if (restored) {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(restoredFile.absolutePath),
+                        arrayOf(media.mimeType),
+                        null
+                    )
                 }
-                MediaScannerConnection.scanFile(
-                    context,
-                    arrayOf(restoredFile.absolutePath),
-                    arrayOf(media.mimeType),
-                    null
-                )
             }
 
             val restoredFolder = restoredFile.parentFile?.name ?: "Camera"
@@ -477,25 +500,6 @@ class GalleryRepository(
                 ExifInterface.ORIENTATION_NORMAL
             )
         }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-    }
-
-    /**
-     * Detects embedded Samsung Motion Photo (`MotionPhoto_Data`) or Google MicroVideo
-     * markers in the tail/header of JPEG/HEIC files without modifying the file.
-     */
-    private fun detectSamsungMotionPhotoMarker(file: File): Boolean {
-        if (!file.exists() || file.length() < 4096L) return false
-        return runCatching {
-            RandomAccessFile(file, "r").use { raf ->
-                val scanBytes = minOf(file.length(), 65536L).toInt()
-                val headerBuf = ByteArray(scanBytes)
-                raf.readFully(headerBuf)
-                val headerStr = String(headerBuf, Charsets.ISO_8859_1)
-                headerStr.contains("MotionPhoto") ||
-                    headerStr.contains("MicroVideo") ||
-                    headerStr.contains("MotionPhoto_Data")
-            }
-        }.getOrDefault(false)
     }
 
     private fun formatFileSize(bytes: Long): String {

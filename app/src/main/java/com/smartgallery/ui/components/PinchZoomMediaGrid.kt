@@ -4,7 +4,9 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +20,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
@@ -31,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -40,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
@@ -48,9 +54,21 @@ import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.smartgallery.data.local.entity.MediaFileEntity
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+
+private sealed class GridEntry {
+    data class DateHeader(val label: String, val key: String) : GridEntry()
+    data class MediaItem(val media: MediaFileEntity) : GridEntry()
+}
 
 /**
- * FR-1.1: Smooth 120Hz LazyVerticalGrid with Pinch-to-Zoom column count transitions (2 to 6 columns).
+ * FR-1.1 & FR-1.3: Smooth LazyVerticalGrid with:
+ * - Multi-touch-only pinch-to-zoom column count transitions (2 to 6 columns) without fighting vertical scroll
+ * - Optional date-grouped Timeline headers
+ * - Automatic scroll-to-item when "Locate in Folder" sets [highlightedFileHash]
  */
 @Composable
 fun PinchZoomMediaGrid(
@@ -59,23 +77,66 @@ fun PinchZoomMediaGrid(
     highlightedFileHash: String?,
     onColumnsChanged: (Int) -> Unit,
     onMediaClick: (MediaFileEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    groupByDate: Boolean = false
 ) {
     var cumulativeZoom by remember { mutableFloatStateOf(1f) }
+    val gridState = rememberLazyGridState()
+
+    val entries = remember(mediaItems, groupByDate) {
+        if (!groupByDate) {
+            mediaItems.map { GridEntry.MediaItem(it) }
+        } else {
+            buildDateGroupedEntries(mediaItems)
+        }
+    }
+
+    // FR-1.3: Automatically scroll to the located file when highlightedFileHash is set
+    LaunchedEffect(highlightedFileHash, entries) {
+        if (highlightedFileHash == null) return@LaunchedEffect
+        val targetIndex = entries.indexOfFirst {
+            it is GridEntry.MediaItem && it.media.fileHash == highlightedFileHash
+        }
+        if (targetIndex >= 0) {
+            gridState.animateScrollToItem(targetIndex)
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(columns) {
-                detectTransformGestures { _, _, zoom, _ ->
-                    cumulativeZoom *= zoom
-                    if (cumulativeZoom > 1.28f && columns > 2) {
-                        onColumnsChanged(columns - 1)
-                        cumulativeZoom = 1f
-                    } else if (cumulativeZoom < 0.78f && columns < 6) {
-                        onColumnsChanged(columns + 1)
-                        cumulativeZoom = 1f
-                    }
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                    var pinchZoom = 1f
+                    var isPinching = false
+                    do {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val activePointers = event.changes.count { it.pressed }
+                        if (activePointers >= 2) {
+                            isPinching = true
+                            val zoomChange = event.calculateZoom()
+                            if (zoomChange != 1f) {
+                                pinchZoom *= zoomChange
+                                cumulativeZoom = pinchZoom
+                                if (cumulativeZoom > 1.28f && columns > 2) {
+                                    onColumnsChanged(columns - 1)
+                                    pinchZoom = 1f
+                                    cumulativeZoom = 1f
+                                } else if (cumulativeZoom < 0.78f && columns < 6) {
+                                    onColumnsChanged(columns + 1)
+                                    pinchZoom = 1f
+                                    cumulativeZoom = 1f
+                                }
+                                event.changes.forEach { it.consume() }
+                            }
+                        } else if (isPinching) {
+                            // Reset zoom tracking once the user lifts back to a single finger
+                            pinchZoom = 1f
+                            cumulativeZoom = 1f
+                            isPinching = false
+                        }
+                    } while (event.changes.any { it.pressed })
                 }
             }
             .testTag("pinch_zoom_media_grid")
@@ -84,6 +145,7 @@ fun PinchZoomMediaGrid(
             EmptyGalleryState()
         } else {
             LazyVerticalGrid(
+                state = gridState,
                 columns = GridCells.Fixed(columns.coerceIn(2, 6)),
                 contentPadding = PaddingValues(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -91,19 +153,71 @@ fun PinchZoomMediaGrid(
                 modifier = Modifier.fillMaxSize()
             ) {
                 items(
-                    items = mediaItems,
-                    key = { it.fileHash }
-                ) { item ->
-                    MediaGridCell(
-                        media = item,
-                        compactMode = columns >= 5,
-                        isHighlighted = item.fileHash == highlightedFileHash,
-                        onClick = { onMediaClick(item) }
-                    )
+                    items = entries,
+                    key = { entry ->
+                        when (entry) {
+                            is GridEntry.DateHeader -> entry.key
+                            is GridEntry.MediaItem -> entry.media.fileHash
+                        }
+                    },
+                    span = { entry ->
+                        when (entry) {
+                            is GridEntry.DateHeader -> GridItemSpan(maxLineSpan)
+                            is GridEntry.MediaItem -> GridItemSpan(1)
+                        }
+                    }
+                ) { entry ->
+                    when (entry) {
+                        is GridEntry.DateHeader -> {
+                            Text(
+                                text = entry.label,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 6.dp, vertical = 8.dp)
+                            )
+                        }
+                        is GridEntry.MediaItem -> {
+                            MediaGridCell(
+                                media = entry.media,
+                                compactMode = columns >= 5,
+                                isHighlighted = entry.media.fileHash == highlightedFileHash,
+                                onClick = { onMediaClick(entry.media) }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
+}
+
+private fun buildDateGroupedEntries(items: List<MediaFileEntity>): List<GridEntry> {
+    if (items.isEmpty()) return emptyList()
+    val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val displayFmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
+    val todayKey = dayKeyFmt.format(Date())
+    val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
+    val yesterdayKey = dayKeyFmt.format(yesterdayCal.time)
+
+    val result = mutableListOf<GridEntry>()
+    var lastDayKey: String? = null
+    for (item in items) {
+        val date = Date(item.dateModified)
+        val dayKey = dayKeyFmt.format(date)
+        if (dayKey != lastDayKey) {
+            val label = when (dayKey) {
+                todayKey -> "Today"
+                yesterdayKey -> "Yesterday"
+                else -> displayFmt.format(date)
+            }
+            result.add(GridEntry.DateHeader(label = label, key = "header_$dayKey"))
+            lastDayKey = dayKey
+        }
+        result.add(GridEntry.MediaItem(item))
+    }
+    return result
 }
 
 @Composable
@@ -175,7 +289,9 @@ private fun MediaGridCell(
                     )
                 }
 
-                if (media.mimeType.contains("heic") || media.mimeType.contains("avif")) {
+                if (media.mimeType.contains("heic", ignoreCase = true) ||
+                    media.mimeType.contains("avif", ignoreCase = true)
+                ) {
                     Surface(
                         color = Color(0xFF06B6D4).copy(alpha = 0.85f),
                         shape = RoundedCornerShape(6.dp)
@@ -191,7 +307,7 @@ private fun MediaGridCell(
             }
         }
 
-        // Top-right Motion Photo & Favorite icons
+        // Top-right Motion Photo, Favorite & Vault icons
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -201,7 +317,7 @@ private fun MediaGridCell(
             if (media.isMotionPhoto == 1) {
                 Icon(
                     imageVector = Icons.Default.MotionPhotosOn,
-                    contentDescription = "Samsung Motion Photo",
+                    contentDescription = "Motion Photo",
                     tint = Color(0xFFFBBF24),
                     modifier = Modifier.size(16.dp)
                 )

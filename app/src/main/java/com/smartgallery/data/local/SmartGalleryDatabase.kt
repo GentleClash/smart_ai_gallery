@@ -45,7 +45,7 @@ abstract class SmartGalleryDatabase : RoomDatabase() {
                 SmartGalleryDatabase::class.java,
                 DB_NAME
             )
-                .fallbackToDestructiveMigration()
+                .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }
 
@@ -116,7 +116,7 @@ abstract class SmartGalleryDatabase : RoomDatabase() {
                 MediaFileEntity(
                     fileHash = "2e5f8a3c9b1d4077",
                     mediaStoreId = 1004L,
-                    filePath = "/storage/emulated/0/DCIM/Camera/20261017_Street_Portrait_S24Ultra.jpg",
+                    filePath = "/storage/emulated/0/DCIM/Camera/20261017_Street_Portrait.jpg",
                     folderName = "Camera",
                     mimeType = "image/jpeg",
                     width = 4000,

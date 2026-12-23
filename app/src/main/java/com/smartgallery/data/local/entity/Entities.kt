@@ -84,7 +84,7 @@ data class MediaFileEntity(
     val fileSize: Long = 0L,
 
     @ColumnInfo(name = "is_motion_photo", defaultValue = "0")
-    val isMotionPhoto: Int = 0,                  // 1 = Embedded Samsung Motion Photo video payload
+    val isMotionPhoto: Int = 0,                  // 1 = Embedded Motion Photo video payload
 
     @ColumnInfo(name = "original_folder_path")
     val originalFolderPath: String? = null       // Preserved when moved to Vault or Trash for 1-tap restore
