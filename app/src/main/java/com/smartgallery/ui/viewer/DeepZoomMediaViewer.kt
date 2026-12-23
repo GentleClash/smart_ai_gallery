@@ -1,12 +1,17 @@
 package com.smartgallery.ui.viewer
 
+import android.annotation.SuppressLint
+import android.content.Context
 import android.net.Uri
+import android.view.GestureDetector
+import android.view.MotionEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,12 +31,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -39,6 +47,8 @@ import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.FolderOpen
@@ -47,6 +57,8 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MotionPhotosOn
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
@@ -58,6 +70,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -65,6 +79,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -73,12 +90,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
@@ -88,15 +107,29 @@ import com.smartgallery.core.intent.SystemIntentHandler
 import com.smartgallery.core.media.MotionPhotoHelper
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.MediaFileEntity
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 
 private enum class FolderPickerMode {
     MOVE,
     COPY
 }
+
+private data class VideoPlaybackUiState(
+    val isPlaying: Boolean = true,
+    val isMuted: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val seekTo: (Long) -> Unit = {},
+    val togglePlayPause: () -> Unit = {},
+    val toggleMute: () -> Unit = {}
+)
+
+private const val SEEK_STEP_MS = 10_000L
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -139,6 +172,7 @@ fun DeepZoomMediaViewer(
     val media = items.getOrNull(pagerState.currentPage) ?: activeMedia
     val context = LocalContext.current
     val file = remember(media.filePath) { File(media.filePath) }
+    val isCurrentVideo = media.mimeType.startsWith("video/", ignoreCase = true)
     val dateText = remember(media.dateModified) {
         SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(media.dateModified))
     }
@@ -146,6 +180,7 @@ fun DeepZoomMediaViewer(
     var chromeVisible by remember { mutableStateOf(true) }
     var playMotionPhoto by remember(media.fileHash) { mutableStateOf(false) }
     var motionPhotoStatus by remember(media.fileHash) { mutableStateOf<String?>(null) }
+    var activeVideoState by remember(media.fileHash) { mutableStateOf<VideoPlaybackUiState?>(null) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var folderPickerMode by remember { mutableStateOf<FolderPickerMode?>(null) }
     var newFolderInput by remember { mutableStateOf("") }
@@ -161,6 +196,7 @@ fun DeepZoomMediaViewer(
     ) {
         HorizontalPager(
             state = pagerState,
+            beyondViewportPageCount = 1,
             modifier = Modifier.fillMaxSize(),
             key = { index -> items[index].fileHash }
         ) { page ->
@@ -168,8 +204,12 @@ fun DeepZoomMediaViewer(
             val isCurrentPage = page == pagerState.currentPage
             MediaPageSurface(
                 media = pageMedia,
+                isCurrentPage = isCurrentPage,
                 playMotionPhoto = isCurrentPage && playMotionPhoto,
                 onTapToggleChrome = { chromeVisible = !chromeVisible },
+                onVideoStateChanged = { state ->
+                    if (isCurrentPage) activeVideoState = state
+                },
                 onMotionPhotoStatus = { msg ->
                     if (isCurrentPage) motionPhotoStatus = msg
                 }
@@ -240,7 +280,7 @@ fun DeepZoomMediaViewer(
                     )
                 }
 
-                if (media.isMotionPhoto == 1 && !media.mimeType.startsWith("video/", ignoreCase = true)) {
+                if (media.isMotionPhoto == 1 && !isCurrentVideo) {
                     IconButton(
                         onClick = {
                             motionPhotoStatus = null
@@ -269,70 +309,80 @@ fun DeepZoomMediaViewer(
             }
         }
 
-        // Single clean bottom bar (5 even icon + label actions)
+        // Stacked bottom dock: Video controls neatly ABOVE Share/Edit/Info/Trash/More (zero overlap!)
         AnimatedVisibility(
             visible = chromeVisible,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
         ) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))
                         )
                     )
                     .navigationBarsPadding()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
             ) {
-                ViewerActionItem(
-                    icon = Icons.Default.Share,
-                    label = "Share",
-                    onClick = { SystemIntentHandler.shareMedia(context, media) },
+                val videoState = activeVideoState
+                if ((isCurrentVideo || playMotionPhoto) && videoState != null) {
+                    VideoControlBar(videoState = videoState)
+                }
+
+                Row(
                     modifier = Modifier
-                        .weight(1f)
-                        .testTag("viewer_share_button")
-                )
-                ViewerActionItem(
-                    icon = Icons.Default.Edit,
-                    label = "Edit",
-                    onClick = { SystemIntentHandler.editMedia(context, media) },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("viewer_edit_button")
-                )
-                ViewerActionItem(
-                    icon = Icons.Default.Info,
-                    label = "Info",
-                    onClick = {
-                        showTechnicalDetails = false
-                        onOpenExifInspector(media)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("viewer_exif_button")
-                )
-                ViewerActionItem(
-                    icon = Icons.Default.DeleteOutline,
-                    label = "Trash",
-                    onClick = { onMoveToTrash(media) },
-                    tint = MaterialTheme.colorScheme.tertiary,
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("viewer_trash_button")
-                )
-                ViewerActionItem(
-                    icon = Icons.Default.MoreVert,
-                    label = "More",
-                    onClick = { showMoreSheet = true },
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("viewer_more_button")
-                )
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    ViewerActionItem(
+                        icon = Icons.Default.Share,
+                        label = "Share",
+                        onClick = { SystemIntentHandler.shareMedia(context, media) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("viewer_share_button")
+                    )
+                    ViewerActionItem(
+                        icon = Icons.Default.Edit,
+                        label = "Edit",
+                        onClick = { SystemIntentHandler.editMedia(context, media) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("viewer_edit_button")
+                    )
+                    ViewerActionItem(
+                        icon = Icons.Default.Info,
+                        label = "Info",
+                        onClick = {
+                            showTechnicalDetails = false
+                            onOpenExifInspector(media)
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("viewer_exif_button")
+                    )
+                    ViewerActionItem(
+                        icon = Icons.Default.DeleteOutline,
+                        label = "Trash",
+                        onClick = { onMoveToTrash(media) },
+                        tint = MaterialTheme.colorScheme.tertiary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("viewer_trash_button")
+                    )
+                    ViewerActionItem(
+                        icon = Icons.Default.MoreVert,
+                        label = "More",
+                        onClick = { showMoreSheet = true },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("viewer_more_button")
+                    )
+                }
             }
         }
     }
@@ -421,7 +471,7 @@ fun DeepZoomMediaViewer(
         }
     }
 
-    // Details bottom sheet (clean info first, technical fields collapsed)
+    // Details bottom sheet
     if (exifMetadata != null) {
         ModalBottomSheet(
             onDismissRequest = onDismissExifInspector,
@@ -512,7 +562,7 @@ fun DeepZoomMediaViewer(
         }
     }
 
-    // Real Album Picker Sheet for Move / Copy (no hardcoded fake folders)
+    // Real Album Picker Sheet for Move / Copy
     folderPickerMode?.let { mode ->
         val realDestinations = availableFolders
             .distinct()
@@ -634,6 +684,82 @@ fun DeepZoomMediaViewer(
 }
 
 @Composable
+private fun VideoControlBar(videoState: VideoPlaybackUiState) {
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubFraction by remember { mutableFloatStateOf(0f) }
+
+    val duration = videoState.durationMs.coerceAtLeast(1L)
+    val liveFraction = (videoState.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    val sliderValue = if (isScrubbing) scrubFraction else liveFraction
+    val displayPosMs = if (isScrubbing) (scrubFraction * duration).toLong() else videoState.positionMs
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        IconButton(onClick = videoState.togglePlayPause, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = if (videoState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (videoState.isPlaying) "Pause" else "Play",
+                tint = Color.White,
+                modifier = Modifier.size(22.dp)
+            )
+        }
+        Text(
+            text = formatDuration(displayPosMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White
+        )
+        Slider(
+            value = sliderValue,
+            onValueChange = { frac ->
+                isScrubbing = true
+                scrubFraction = frac
+            },
+            onValueChangeFinished = {
+                videoState.seekTo((scrubFraction * duration).toLong())
+                isScrubbing = false
+            },
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+            ),
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = formatDuration(videoState.durationMs),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.8f)
+        )
+        IconButton(onClick = videoState.toggleMute, modifier = Modifier.size(36.dp)) {
+            Icon(
+                imageVector = if (videoState.isMuted) Icons.AutoMirrored.Filled.VolumeOff
+                else Icons.AutoMirrored.Filled.VolumeUp,
+                contentDescription = if (videoState.isMuted) "Unmute" else "Mute",
+                tint = Color.White,
+                modifier = Modifier.size(20.dp)
+            )
+        }
+    }
+}
+
+private fun formatDuration(ms: Long): String {
+    val totalSec = (ms / 1000L).coerceAtLeast(0L)
+    val h = totalSec / 3600L
+    val m = (totalSec % 3600L) / 60L
+    val s = totalSec % 60L
+    return if (h > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", h, m, s)
+    } else {
+        String.format(Locale.US, "%02d:%02d", m, s)
+    }
+}
+
+@Composable
 private fun ViewerActionItem(
     icon: ImageVector,
     label: String,
@@ -698,8 +824,10 @@ private fun SheetActionRow(
 @Composable
 private fun MediaPageSurface(
     media: MediaFileEntity,
+    isCurrentPage: Boolean,
     playMotionPhoto: Boolean,
     onTapToggleChrome: () -> Unit,
+    onVideoStateChanged: (VideoPlaybackUiState?) -> Unit,
     onMotionPhotoStatus: (String?) -> Unit
 ) {
     val context = LocalContext.current
@@ -718,11 +846,22 @@ private fun MediaPageSurface(
         }
     }
 
+    LaunchedEffect(isVideo, playMotionPhoto, extractedMotionMp4, isCurrentPage) {
+        if (!isCurrentPage || (!isVideo && extractedMotionMp4 == null)) {
+            onVideoStateChanged(null)
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         when {
             (isVideo && file.exists()) || (playMotionPhoto && extractedMotionMp4 != null) -> {
                 val playTarget = if (isVideo) file else extractedMotionMp4!!
-                ExoPlayerSurface(uri = Uri.fromFile(playTarget))
+                ExoPlayerSurface(
+                    uri = Uri.fromFile(playTarget),
+                    isActive = isCurrentPage,
+                    onTapToggleChrome = onTapToggleChrome,
+                    onVideoStateChanged = onVideoStateChanged
+                )
             }
 
             file.exists() && (
@@ -735,28 +874,26 @@ private fun MediaPageSurface(
                     contentDescription = file.name,
                     modifier = Modifier
                         .fillMaxSize()
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onTapToggleChrome
-                        )
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { onTapToggleChrome() })
+                        }
                 )
             }
 
             file.exists() -> {
                 AndroidView(
                     factory = { ctx ->
-                        SubsamplingScaleImageView(ctx).apply {
+                        PagerFriendlySubsamplingImageView(ctx).apply {
                             orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
                             setMinimumDpi(40)
                             setDoubleTapZoomDpi(120)
+                            onSingleTap = onTapToggleChrome
                             setImage(ImageSource.uri(Uri.fromFile(file)))
-                            setOnClickListener { onTapToggleChrome() }
                             tag = file.absolutePath
                         }
                     },
                     update = { view ->
-                        view.setOnClickListener { onTapToggleChrome() }
+                        view.onSingleTap = onTapToggleChrome
                         if (view.tag != file.absolutePath) {
                             view.orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
                             view.setImage(ImageSource.uri(Uri.fromFile(file)))
@@ -771,11 +908,9 @@ private fun MediaPageSurface(
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null,
-                            onClick = onTapToggleChrome
-                        )
+                        .pointerInput(Unit) {
+                            detectTapGestures(onTap = { onTapToggleChrome() })
+                        }
                         .padding(24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
@@ -796,6 +931,83 @@ private fun MediaPageSurface(
     }
 }
 
+/**
+ * SubsamplingScaleImageView subclass that lets parent HorizontalPager intercept
+ * horizontal swipes whenever the image is at minimum scale (or panned to its left/right edge),
+ * while preserving pinch-to-zoom, panning, and double-tap zoom.
+ */
+@SuppressLint("ViewConstructor")
+private class PagerFriendlySubsamplingImageView(context: Context) : SubsamplingScaleImageView(context) {
+    var onSingleTap: (() -> Unit)? = null
+
+    private var downX = 0f
+    private var downY = 0f
+    private val gestureDetector = GestureDetector(
+        context,
+        object : GestureDetector.SimpleOnGestureListener() {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                onSingleTap?.invoke()
+                return true
+            }
+        }
+    )
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        gestureDetector.onTouchEvent(event)
+        val p = parent
+        if (p != null) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downX = event.x
+                    downY = event.y
+                    // Let pager claim horizontal swipe immediately when not zoomed in
+                    p.requestDisallowInterceptTouchEvent(isZoomedIn())
+                }
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // Always keep multi-touch pinch gestures inside the image view
+                    p.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (event.pointerCount >= 2) {
+                        p.requestDisallowInterceptTouchEvent(true)
+                    } else if (!isZoomedIn()) {
+                        val dx = abs(event.x - downX)
+                        val dy = abs(event.y - downY)
+                        if (dx > dy) {
+                            p.requestDisallowInterceptTouchEvent(false)
+                        }
+                    } else {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        if (abs(dx) > abs(dy) && isAtHorizontalEdge(dx)) {
+                            p.requestDisallowInterceptTouchEvent(false)
+                        } else {
+                            p.requestDisallowInterceptTouchEvent(true)
+                        }
+                    }
+                }
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun isZoomedIn(): Boolean {
+        return isReady && scale > minScale * 1.05f
+    }
+
+    private fun isAtHorizontalEdge(dragDx: Float): Boolean {
+        val c = center ?: return true
+        val visibleHalfWidthInSource = (width / 2f) / scale
+        return if (dragDx > 0f) {
+            // Dragging right -> check left edge
+            c.x - visibleHalfWidthInSource <= 2f
+        } else {
+            // Dragging left -> check right edge
+            c.x + visibleHalfWidthInSource >= sWidth - 2f
+        }
+    }
+}
+
 @Composable
 fun ExternalMediaViewerScreen(
     uri: Uri,
@@ -809,6 +1021,9 @@ fun ExternalMediaViewerScreen(
         mimeType?.contains("webp", ignoreCase = true) == true ||
         mimeType?.contains("avif", ignoreCase = true) == true
 
+    var chromeVisible by remember { mutableStateOf(true) }
+    var videoState by remember { mutableStateOf<VideoPlaybackUiState?>(null) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -816,23 +1031,34 @@ fun ExternalMediaViewerScreen(
             .testTag("external_media_viewer")
     ) {
         when {
-            isVideo -> ExoPlayerSurface(uri = uri)
+            isVideo -> ExoPlayerSurface(
+                uri = uri,
+                isActive = true,
+                onTapToggleChrome = { chromeVisible = !chromeVisible },
+                onVideoStateChanged = { videoState = it }
+            )
             isAnimated -> AsyncImage(
                 model = uri,
                 contentDescription = uri.lastPathSegment,
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures(onTap = { chromeVisible = !chromeVisible })
+                    }
             )
             else -> AndroidView(
                 factory = { ctx ->
-                    SubsamplingScaleImageView(ctx).apply {
+                    PagerFriendlySubsamplingImageView(ctx).apply {
                         orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
                         setMinimumDpi(40)
                         setDoubleTapZoomDpi(120)
+                        onSingleTap = { chromeVisible = !chromeVisible }
                         setImage(ImageSource.uri(uri))
                         tag = uri.toString()
                     }
                 },
                 update = { view ->
+                    view.onSingleTap = { chromeVisible = !chromeVisible }
                     if (view.tag != uri.toString()) {
                         view.orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
                         view.setImage(ImageSource.uri(uri))
@@ -843,67 +1069,260 @@ fun ExternalMediaViewerScreen(
             )
         }
 
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
-                    )
-                )
-                .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+        AnimatedVisibility(
+            visible = chromeVisible,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
         ) {
-            IconButton(onClick = onBack) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Close",
-                    tint = Color.White
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Black.copy(alpha = 0.72f), Color.Transparent)
+                        )
+                    )
+                    .statusBarsPadding()
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = "Close",
+                        tint = Color.White
+                    )
+                }
+                Text(
+                    text = uri.lastPathSegment ?: "Media",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
+                TextButton(onClick = onOpenGallery) {
+                    Text("Gallery", color = Color.White)
+                }
             }
-            Text(
-                text = uri.lastPathSegment ?: "Media",
-                style = MaterialTheme.typography.titleSmall,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            TextButton(onClick = onOpenGallery) {
-                Text("Gallery", color = Color.White)
+        }
+
+        AnimatedVisibility(
+            visible = chromeVisible && isVideo && videoState != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            videoState?.let { state ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, Color.Black.copy(alpha = 0.8f))
+                            )
+                        )
+                        .navigationBarsPadding()
+                        .padding(vertical = 8.dp)
+                ) {
+                    VideoControlBar(videoState = state)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun ExoPlayerSurface(uri: Uri) {
+private fun ExoPlayerSurface(
+    uri: Uri,
+    isActive: Boolean,
+    onTapToggleChrome: () -> Unit,
+    onVideoStateChanged: (VideoPlaybackUiState?) -> Unit
+) {
     val context = LocalContext.current
+    var seekBadgeDirection by remember { mutableIntStateOf(0) } // -1 = rewind, +1 = forward
+    var seekBadgeSeq by remember { mutableIntStateOf(0) }
+
     val exoPlayer = remember(uri) {
         ExoPlayer.Builder(context).build().apply {
             setMediaItem(MediaItem.fromUri(uri))
+            repeatMode = Player.REPEAT_MODE_ONE
             prepare()
-            playWhenReady = true
+            playWhenReady = isActive
         }
     }
-    DisposableEffect(exoPlayer) {
-        onDispose { exoPlayer.release() }
+
+    LaunchedEffect(isActive, exoPlayer) {
+        exoPlayer.playWhenReady = isActive
+        if (!isActive) exoPlayer.pause()
     }
-    AndroidView(
-        factory = { ctx ->
-            PlayerView(ctx).apply {
-                player = exoPlayer
+
+    var isPlaying by remember(exoPlayer) { mutableStateOf(exoPlayer.isPlaying) }
+    var isMuted by remember(exoPlayer) { mutableStateOf(exoPlayer.volume == 0f) }
+    var positionMs by remember(exoPlayer) { mutableLongStateOf(0L) }
+    var durationMs by remember(exoPlayer) { mutableLongStateOf(0L) }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
             }
-        },
-        update = { view ->
-            if (view.player !== exoPlayer) {
-                view.player = exoPlayer
+
+            override fun onPlaybackStateChanged(state: Int) {
+                durationMs = exoPlayer.duration.coerceAtLeast(0L)
             }
-        },
-        modifier = Modifier.fillMaxSize()
-    )
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.release()
+        }
+    }
+
+    // Poll playback position smoothly while visible and active
+    LaunchedEffect(exoPlayer, isActive) {
+        while (isActive) {
+            positionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = exoPlayer.duration.coerceAtLeast(0L)
+            isPlaying = exoPlayer.isPlaying
+            delay(250L)
+        }
+    }
+
+    // Auto-hide double-tap seek indicator after 700ms
+    LaunchedEffect(seekBadgeSeq) {
+        if (seekBadgeDirection != 0) {
+            delay(700L)
+            seekBadgeDirection = 0
+        }
+    }
+
+    LaunchedEffect(isActive, isPlaying, isMuted, positionMs, durationMs) {
+        if (isActive) {
+            onVideoStateChanged(
+                VideoPlaybackUiState(
+                    isPlaying = isPlaying,
+                    isMuted = isMuted,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    seekTo = { target ->
+                        val clamped = target.coerceIn(0L, exoPlayer.duration.coerceAtLeast(0L))
+                        exoPlayer.seekTo(clamped)
+                        positionMs = clamped
+                    },
+                    togglePlayPause = {
+                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        isPlaying = exoPlayer.isPlaying
+                    },
+                    toggleMute = {
+                        val nextMuted = !isMuted
+                        exoPlayer.volume = if (nextMuted) 0f else 1f
+                        isMuted = nextMuted
+                    }
+                )
+            )
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    player = exoPlayer
+                }
+            },
+            update = { view ->
+                if (view.player !== exoPlayer) {
+                    view.player = exoPlayer
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // Gesture layer: single tap toggles chrome, double-tap left/right seeks ±10s, horizontal drag passes to pager
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(exoPlayer) {
+                    detectTapGestures(
+                        onTap = { onTapToggleChrome() },
+                        onDoubleTap = { offset ->
+                            val dur = exoPlayer.duration.coerceAtLeast(0L)
+                            when {
+                                offset.x < size.width * 0.35f -> {
+                                    val target = (exoPlayer.currentPosition - SEEK_STEP_MS).coerceAtLeast(0L)
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                    seekBadgeDirection = -1
+                                    seekBadgeSeq++
+                                }
+                                offset.x > size.width * 0.65f -> {
+                                    val target = (exoPlayer.currentPosition + SEEK_STEP_MS).coerceAtMost(dur)
+                                    exoPlayer.seekTo(target)
+                                    positionMs = target
+                                    seekBadgeDirection = 1
+                                    seekBadgeSeq++
+                                }
+                                else -> {
+                                    if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                                    isPlaying = exoPlayer.isPlaying
+                                }
+                            }
+                        }
+                    )
+                }
+        )
+
+        // Double-tap seek feedback pills
+        AnimatedVisibility(
+            visible = seekBadgeDirection == -1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .padding(start = 36.dp)
+        ) {
+            SeekFeedbackPill(icon = Icons.Default.FastRewind, label = "10s")
+        }
+
+        AnimatedVisibility(
+            visible = seekBadgeDirection == 1,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 36.dp)
+        ) {
+            SeekFeedbackPill(icon = Icons.Default.FastForward, label = "10s")
+        }
+    }
+}
+
+@Composable
+private fun SeekFeedbackPill(
+    icon: ImageVector,
+    label: String
+) {
+    Column(
+        modifier = Modifier
+            .background(Color.Black.copy(alpha = 0.58f), CircleShape)
+            .padding(horizontal = 18.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = label,
+            tint = Color.White,
+            modifier = Modifier.size(28.dp)
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White
+        )
+    }
 }
 
 @Composable

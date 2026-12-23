@@ -1,6 +1,5 @@
 package com.smartgallery.ui.components
 
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -37,25 +36,29 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
 import com.smartgallery.data.local.entity.MediaFileEntity
 import java.io.File
 import java.text.SimpleDateFormat
-import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
+
+private const val MILLIS_PER_DAY = 86_400_000L
 
 private sealed class GridEntry {
     data class DateHeader(val label: String, val key: String) : GridEntry()
@@ -63,9 +66,10 @@ private sealed class GridEntry {
 }
 
 /**
- * Clean, photo-first LazyVerticalGrid with:
- * - Multi-touch-only pinch-to-zoom column count transitions (2 to 6 columns)
- * - Optional date-grouped Timeline headers
+ * Smooth, photo-first LazyVerticalGrid with:
+ * - Multi-touch-only pinch-to-zoom column transitions (2..6 columns)
+ * - Fast integer day-bucket grouping (formats only unique date headers)
+ * - Coil 3 hash-keyed caching + contentType recycling for smooth scrolling
  * - Automatic scroll-to-item when "Show in album" sets [highlightedFileHash]
  */
 @Composable
@@ -80,8 +84,10 @@ fun PinchZoomMediaGrid(
     emptyTitle: String = "No photos or videos yet",
     emptySubtitle: String = "Your media will appear here once storage access is granted."
 ) {
-    var cumulativeZoom by remember { mutableFloatStateOf(1f) }
     val gridState = rememberLazyGridState()
+    val currentColumns by rememberUpdatedState(columns)
+    val currentOnColumnsChanged by rememberUpdatedState(onColumnsChanged)
+    val currentOnMediaClick by rememberUpdatedState(onMediaClick)
 
     val entries = remember(mediaItems, groupByDate) {
         if (!groupByDate) {
@@ -104,7 +110,7 @@ fun PinchZoomMediaGrid(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .pointerInput(columns) {
+            .pointerInput(Unit) {
                 awaitEachGesture {
                     awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                     var pinchZoom = 1f
@@ -117,21 +123,18 @@ fun PinchZoomMediaGrid(
                             val zoomChange = event.calculateZoom()
                             if (zoomChange != 1f) {
                                 pinchZoom *= zoomChange
-                                cumulativeZoom = pinchZoom
-                                if (cumulativeZoom > 1.28f && columns > 2) {
-                                    onColumnsChanged(columns - 1)
+                                val cols = currentColumns
+                                if (pinchZoom > 1.28f && cols > 2) {
+                                    currentOnColumnsChanged(cols - 1)
                                     pinchZoom = 1f
-                                    cumulativeZoom = 1f
-                                } else if (cumulativeZoom < 0.78f && columns < 6) {
-                                    onColumnsChanged(columns + 1)
+                                } else if (pinchZoom < 0.78f && cols < 6) {
+                                    currentOnColumnsChanged(cols + 1)
                                     pinchZoom = 1f
-                                    cumulativeZoom = 1f
                                 }
                                 event.changes.forEach { it.consume() }
                             }
                         } else if (isPinching) {
                             pinchZoom = 1f
-                            cumulativeZoom = 1f
                             isPinching = false
                         }
                     } while (event.changes.any { it.pressed })
@@ -163,6 +166,12 @@ fun PinchZoomMediaGrid(
                             is GridEntry.DateHeader -> GridItemSpan(maxLineSpan)
                             is GridEntry.MediaItem -> GridItemSpan(1)
                         }
+                    },
+                    contentType = { entry ->
+                        when (entry) {
+                            is GridEntry.DateHeader -> "date_header"
+                            is GridEntry.MediaItem -> "media_cell"
+                        }
                     }
                 ) { entry ->
                     when (entry) {
@@ -180,7 +189,7 @@ fun PinchZoomMediaGrid(
                             MediaGridCell(
                                 media = entry.media,
                                 isHighlighted = entry.media.fileHash == highlightedFileHash,
-                                onClick = { onMediaClick(entry.media) }
+                                onClick = { currentOnMediaClick(entry.media) }
                             )
                         }
                     }
@@ -192,25 +201,25 @@ fun PinchZoomMediaGrid(
 
 private fun buildDateGroupedEntries(items: List<MediaFileEntity>): List<GridEntry> {
     if (items.isEmpty()) return emptyList()
-    val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+    val tz = TimeZone.getDefault()
+    val now = System.currentTimeMillis()
+    val todayDay = (now + tz.getOffset(now)) / MILLIS_PER_DAY
+    val yesterdayDay = todayDay - 1L
     val displayFmt = SimpleDateFormat("MMM d, yyyy", Locale.getDefault())
-    val todayKey = dayKeyFmt.format(Date())
-    val yesterdayCal = Calendar.getInstance().apply { add(Calendar.DAY_OF_YEAR, -1) }
-    val yesterdayKey = dayKeyFmt.format(yesterdayCal.time)
 
-    val result = mutableListOf<GridEntry>()
-    var lastDayKey: String? = null
+    val result = ArrayList<GridEntry>(items.size + 64)
+    var lastDayBucket = Long.MIN_VALUE
     for (item in items) {
-        val date = Date(item.dateModified)
-        val dayKey = dayKeyFmt.format(date)
-        if (dayKey != lastDayKey) {
-            val label = when (dayKey) {
-                todayKey -> "Today"
-                yesterdayKey -> "Yesterday"
-                else -> displayFmt.format(date)
+        val ts = item.dateModified
+        val dayBucket = (ts + tz.getOffset(ts)) / MILLIS_PER_DAY
+        if (dayBucket != lastDayBucket) {
+            val label = when (dayBucket) {
+                todayDay -> "Today"
+                yesterdayDay -> "Yesterday"
+                else -> displayFmt.format(Date(ts))
             }
-            result.add(GridEntry.DateHeader(label = label, key = "header_$dayKey"))
-            lastDayKey = dayKey
+            result.add(GridEntry.DateHeader(label = label, key = "header_$dayBucket"))
+            lastDayBucket = dayBucket
         }
         result.add(GridEntry.MediaItem(item))
     }
@@ -223,12 +232,16 @@ private fun MediaGridCell(
     isHighlighted: Boolean,
     onClick: () -> Unit
 ) {
-    val file = remember(media.filePath) { File(media.filePath) }
+    val context = LocalContext.current
     val isVideo = media.mimeType.startsWith("video/", ignoreCase = true)
-    val borderColor by animateColorAsState(
-        targetValue = if (isHighlighted) MaterialTheme.colorScheme.primary else Color.Transparent,
-        label = "highlightBorder"
-    )
+    val imageRequest = remember(media.fileHash, media.filePath) {
+        ImageRequest.Builder(context)
+            .data(File(media.filePath))
+            .memoryCacheKey(media.fileHash)
+            .diskCacheKey(media.fileHash)
+            .precision(Precision.INEXACT)
+            .build()
+    }
 
     Box(
         modifier = Modifier
@@ -236,7 +249,7 @@ private fun MediaGridCell(
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .then(
                 if (isHighlighted) {
-                    Modifier.border(3.dp, borderColor)
+                    Modifier.border(3.dp, MaterialTheme.colorScheme.primary)
                 } else {
                     Modifier
                 }
@@ -245,13 +258,12 @@ private fun MediaGridCell(
             .testTag("media_cell_${media.fileHash}")
     ) {
         AsyncImage(
-            model = file,
-            contentDescription = file.name,
+            model = imageRequest,
+            contentDescription = null,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
         )
 
-        // Subtle corner indicator only when media is a video, motion photo, favorite, or vaulted
         if (isVideo) {
             Box(
                 modifier = Modifier

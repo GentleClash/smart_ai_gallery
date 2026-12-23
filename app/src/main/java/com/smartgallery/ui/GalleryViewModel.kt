@@ -13,7 +13,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -31,6 +33,13 @@ enum class LibrarySection {
     TRASH
 }
 
+enum class ViewerSource {
+    TIMELINE,
+    FOLDER,
+    FAVORITES,
+    VAULT
+}
+
 data class GalleryUiState(
     val activeTab: GalleryTab = GalleryTab.TIMELINE,
     val librarySection: LibrarySection = LibrarySection.HOME,
@@ -40,6 +49,7 @@ data class GalleryUiState(
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val activeViewerMedia: MediaFileEntity? = null,
+    val activeViewerSource: ViewerSource? = null,
     val activeViewerList: List<MediaFileEntity> = emptyList(),
     val activeExifMetadata: ExifMetadata? = null,
     val isVaultUnlocked: Boolean = false,
@@ -59,11 +69,13 @@ class GalleryViewModel(
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
     val timelineMedia: StateFlow<List<MediaFileEntity>> = _uiState
-        .flatMapLatest { state ->
-            if (state.searchQuery.isBlank()) {
+        .map { it.searchQuery }
+        .distinctUntilChanged()
+        .flatMapLatest { query ->
+            if (query.isBlank()) {
                 repository.timelineMedia
             } else {
-                repository.searchPublicMedia(state.searchQuery)
+                repository.searchPublicMedia(query)
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -72,8 +84,9 @@ class GalleryViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeFolderMedia: StateFlow<List<MediaFileEntity>> = _uiState
-        .flatMapLatest { state ->
-            val folder = state.selectedFolder
+        .map { it.selectedFolder }
+        .distinctUntilChanged()
+        .flatMapLatest { folder ->
             if (folder != null) {
                 repository.observeFolderMedia(folder)
             } else {
@@ -90,8 +103,10 @@ class GalleryViewModel(
 
     // Only include trashed Vault items when the Private Vault is currently unlocked
     val trashedMedia: StateFlow<List<MediaFileEntity>> = _uiState
-        .flatMapLatest { state ->
-            if (state.isVaultUnlocked) {
+        .map { it.isVaultUnlocked }
+        .distinctUntilChanged()
+        .flatMapLatest { unlocked ->
+            if (unlocked) {
                 repository.allTrashedMedia
             } else {
                 repository.trashedMedia
@@ -158,11 +173,16 @@ class GalleryViewModel(
         }
     }
 
-    fun openMediaViewer(media: MediaFileEntity, mediaList: List<MediaFileEntity> = listOf(media)) {
+    fun openMediaViewer(
+        media: MediaFileEntity,
+        mediaList: List<MediaFileEntity> = listOf(media),
+        source: ViewerSource? = null
+    ) {
         val list = if (mediaList.any { it.fileHash == media.fileHash }) mediaList else listOf(media)
         _uiState.update {
             it.copy(
                 activeViewerMedia = media,
+                activeViewerSource = source,
                 activeViewerList = list,
                 activeExifMetadata = null
             )
@@ -182,6 +202,7 @@ class GalleryViewModel(
         _uiState.update {
             it.copy(
                 activeViewerMedia = null,
+                activeViewerSource = null,
                 activeViewerList = emptyList(),
                 activeExifMetadata = null
             )
@@ -192,6 +213,7 @@ class GalleryViewModel(
         _uiState.update {
             it.copy(
                 activeViewerMedia = null,
+                activeViewerSource = null,
                 activeViewerList = emptyList(),
                 activeExifMetadata = null,
                 activeTab = GalleryTab.FOLDERS,

@@ -105,6 +105,7 @@ import com.smartgallery.data.repository.GalleryRepository
 import com.smartgallery.ui.GalleryTab
 import com.smartgallery.ui.GalleryViewModel
 import com.smartgallery.ui.LibrarySection
+import com.smartgallery.ui.ViewerSource
 import com.smartgallery.ui.components.PinchZoomMediaGrid
 import com.smartgallery.ui.theme.SmartAIGalleryTheme
 import com.smartgallery.ui.viewer.DeepZoomMediaViewer
@@ -191,8 +192,16 @@ fun SmartGalleryApp(
 
     val activeViewerMedia = uiState.activeViewerMedia
     if (activeViewerMedia != null) {
+        val liveViewerList = when (uiState.activeViewerSource) {
+            ViewerSource.TIMELINE -> timelineMedia
+            ViewerSource.FOLDER -> activeFolderMedia
+            ViewerSource.FAVORITES -> favoriteMedia
+            ViewerSource.VAULT -> vaultMedia
+            null -> uiState.activeViewerList
+        }.ifEmpty { uiState.activeViewerList.ifEmpty { listOf(activeViewerMedia) } }
+
         DeepZoomMediaViewer(
-            mediaItems = uiState.activeViewerList.ifEmpty { listOf(activeViewerMedia) },
+            mediaItems = liveViewerList,
             activeMedia = activeViewerMedia,
             exifMetadata = uiState.activeExifMetadata,
             availableFolders = folders.map { it.folderName },
@@ -213,12 +222,12 @@ fun SmartGalleryApp(
         return
     }
 
-    val handleMediaClick: (MediaFileEntity, List<MediaFileEntity>) -> Unit = { media, list ->
+    val handleMediaClick: (MediaFileEntity, List<MediaFileEntity>, ViewerSource) -> Unit = { media, list, source ->
         when (launchMode) {
             is LaunchIntentMode.PickerMode -> {
                 SystemIntentHandler.finishPickerWithSelection(activity, media)
             }
-            else -> viewModel.openMediaViewer(media, list)
+            else -> viewModel.openMediaViewer(media, list, source)
         }
     }
 
@@ -458,7 +467,7 @@ fun SmartGalleryApp(
                         columns = uiState.gridColumns,
                         highlightedFileHash = uiState.highlightedFileHash,
                         onColumnsChanged = { viewModel.setGridColumns(it) },
-                        onMediaClick = { handleMediaClick(it, timelineMedia) },
+                        onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
                         groupByDate = true,
                         emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
                         emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
@@ -483,7 +492,7 @@ fun SmartGalleryApp(
                             columns = uiState.gridColumns,
                             highlightedFileHash = uiState.highlightedFileHash,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
-                            onMediaClick = { handleMediaClick(it, activeFolderMedia) },
+                            onMediaClick = { handleMediaClick(it, activeFolderMedia, ViewerSource.FOLDER) },
                             emptyTitle = "This album is empty",
                             emptySubtitle = "Photos and videos you add to $selectedFolder will appear here."
                         )
@@ -496,7 +505,7 @@ fun SmartGalleryApp(
                         columns = uiState.gridColumns,
                         highlightedFileHash = uiState.highlightedFileHash,
                         onColumnsChanged = { viewModel.setGridColumns(it) },
-                        onMediaClick = { handleMediaClick(it, favoriteMedia) },
+                        onMediaClick = { handleMediaClick(it, favoriteMedia, ViewerSource.FAVORITES) },
                         emptyTitle = "No favorites yet",
                         emptySubtitle = "Tap the heart icon while viewing a photo to save it here."
                     )
@@ -533,7 +542,7 @@ fun SmartGalleryApp(
                                 onUpdatePin = { viewModel.updateVaultPin(it) },
                                 onLockVault = { viewModel.lockVault() },
                                 onColumnsChanged = { viewModel.setGridColumns(it) },
-                                onMediaClick = { handleMediaClick(it, vaultMedia) }
+                                onMediaClick = { handleMediaClick(it, vaultMedia, ViewerSource.VAULT) }
                             )
                         }
 
