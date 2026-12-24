@@ -190,6 +190,7 @@ fun DeepZoomMediaViewer(
     var showRenameDialog by remember { mutableStateOf(false) }
     var renameInput by remember(media.filePath) { mutableStateOf(file.nameWithoutExtension) }
     var showTechnicalDetails by remember { mutableStateOf(false) }
+    var showTrashConfirm by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -371,7 +372,7 @@ fun DeepZoomMediaViewer(
                     ViewerActionItem(
                         icon = Icons.Default.DeleteOutline,
                         label = "Trash",
-                        onClick = { onMoveToTrash(media) },
+                        onClick = { showTrashConfirm = true },
                         tint = MaterialTheme.colorScheme.tertiary,
                         modifier = Modifier
                             .weight(1f)
@@ -679,6 +680,29 @@ fun DeepZoomMediaViewer(
             },
             dismissButton = {
                 TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showTrashConfirm) {
+        AlertDialog(
+            onDismissRequest = { showTrashConfirm = false },
+            title = { Text("Move to Trash?") },
+            text = { Text("You can restore this item within 30 days from Library → Trash.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showTrashConfirm = false
+                        onMoveToTrash(media)
+                    }
+                ) {
+                    Text("Move to Trash")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showTrashConfirm = false }) {
                     Text("Cancel")
                 }
             }

@@ -218,8 +218,22 @@ class GalleryViewModel(
         _uiState.update { it.copy(selectedHashes = emptySet()) }
     }
 
-    fun selectAll(items: List<MediaFileEntity>) {
-        _uiState.update { it.copy(selectedHashes = items.map { item -> item.fileHash }.toSet()) }
+    fun selectAll(items: List<MediaFileEntity>, maxCount: Int? = null) {
+        val limited = if (maxCount != null && items.size > maxCount) {
+            items.take(maxCount)
+        } else {
+            items
+        }
+        _uiState.update {
+            it.copy(
+                selectedHashes = limited.map { item -> item.fileHash }.toSet(),
+                statusBannerMessage = if (maxCount != null && items.size > maxCount) {
+                    "Selected first $maxCount items"
+                } else {
+                    it.statusBannerMessage
+                }
+            )
+        }
     }
 
     fun favoriteSelected(isFavorite: Boolean) {

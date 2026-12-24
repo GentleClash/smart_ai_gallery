@@ -212,6 +212,7 @@ fun SmartGalleryApp(
     var showTopMenu by remember { mutableStateOf(false) }
     var showBatchMoveSheet by remember { mutableStateOf(false) }
     var batchMoveFolderInput by remember { mutableStateOf("") }
+    var confirmBatchMoveToTrash by remember { mutableStateOf(false) }
     var confirmBatchDeleteTrash by remember { mutableStateOf(false) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var launchPermissionCheckDone by remember { mutableStateOf(false) }
@@ -372,11 +373,14 @@ fun SmartGalleryApp(
                             }
                         },
                         actions = {
+                            val selectAllLimit = if (uiState.activeTab == GalleryTab.TIMELINE) 100 else null
+                            val targetAllCount = selectAllLimit?.let { minOf(currentSelectableList.size, it) }
+                                ?: currentSelectableList.size
                             IconButton(onClick = {
-                                if (uiState.selectedHashes.size == currentSelectableList.size && currentSelectableList.isNotEmpty()) {
+                                if (uiState.selectedHashes.size >= targetAllCount && targetAllCount > 0) {
                                     viewModel.clearSelection()
                                 } else {
-                                    viewModel.selectAll(currentSelectableList)
+                                    viewModel.selectAll(currentSelectableList, maxCount = selectAllLimit)
                                 }
                             }) {
                                 Icon(Icons.Default.SelectAll, contentDescription = "Select all")
@@ -521,7 +525,7 @@ fun SmartGalleryApp(
                         },
                         onTrashOrDelete = {
                             if (inTrash) confirmBatchDeleteTrash = true
-                            else viewModel.moveSelectedToTrash()
+                            else confirmBatchMoveToTrash = true
                         },
                         onRestoreTrash = { viewModel.restoreSelectedFromTrash() }
                     )
@@ -939,6 +943,32 @@ fun SmartGalleryApp(
                 }
             }
         }
+    }
+
+    if (confirmBatchMoveToTrash) {
+        val count = uiState.selectedHashes.size
+        AlertDialog(
+            onDismissRequest = { confirmBatchMoveToTrash = false },
+            title = { Text("Move to Trash?") },
+            text = {
+                Text("Move $count selected item${if (count == 1) "" else "s"} to Trash? You can restore within 30 days from Library → Trash.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmBatchMoveToTrash = false
+                        viewModel.moveSelectedToTrash()
+                    }
+                ) {
+                    Text("Move to Trash")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchMoveToTrash = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (confirmBatchDeleteTrash) {
