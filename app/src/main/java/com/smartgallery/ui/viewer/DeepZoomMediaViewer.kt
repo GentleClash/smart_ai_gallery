@@ -5,6 +5,9 @@ import android.content.Context
 import android.net.Uri
 import android.view.GestureDetector
 import android.view.MotionEvent
+import android.view.ViewConfiguration
+import android.widget.FrameLayout
+import java.util.concurrent.Executors
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -883,22 +886,10 @@ private fun MediaPageSurface(
             file.exists() -> {
                 AndroidView(
                     factory = { ctx ->
-                        PagerFriendlySubsamplingImageView(ctx).apply {
-                            orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
-                            setMinimumDpi(40)
-                            setDoubleTapZoomDpi(120)
-                            onSingleTap = onTapToggleChrome
-                            setImage(ImageSource.uri(Uri.fromFile(file)))
-                            tag = file.absolutePath
-                        }
+                        createPagerImageContainer(ctx, Uri.fromFile(file), file.absolutePath, onTapToggleChrome)
                     },
-                    update = { view ->
-                        view.onSingleTap = onTapToggleChrome
-                        if (view.tag != file.absolutePath) {
-                            view.orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
-                            view.setImage(ImageSource.uri(Uri.fromFile(file)))
-                            view.tag = file.absolutePath
-                        }
+                    update = { container ->
+                        updatePagerImageContainer(container, Uri.fromFile(file), file.absolutePath, onTapToggleChrome)
                     },
                     modifier = Modifier.fillMaxSize()
                 )
@@ -931,17 +922,88 @@ private fun MediaPageSurface(
     }
 }
 
+private val SharedTileDecoderExecutor = Executors.newFixedThreadPool(
+    Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+)
+
+private fun createPagerImageContainer(
+    context: Context,
+    uri: Uri,
+    cacheTag: String,
+    onSingleTap: () -> Unit
+): PagerTouchBridgeLayout {
+    val imageView = PagerFriendlySubsamplingImageView(context).apply {
+        orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
+        setExecutor(SharedTileDecoderExecutor)
+        setEagerLoadingEnabled(true)
+        setMinimumDpi(40)
+        setDoubleTapZoomDpi(120)
+        setDoubleTapZoomDuration(220)
+        setPanLimit(SubsamplingScaleImageView.PAN_LIMIT_INSIDE)
+        setQuickScaleEnabled(true)
+        this.onSingleTap = onSingleTap
+        setImage(ImageSource.uri(uri))
+        tag = cacheTag
+    }
+    return PagerTouchBridgeLayout(context).apply {
+        addView(
+            imageView,
+            FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+        )
+        allowDisallowIntercept = { imageView.shouldOwnGesture() }
+    }
+}
+
+private fun updatePagerImageContainer(
+    container: PagerTouchBridgeLayout,
+    uri: Uri,
+    cacheTag: String,
+    onSingleTap: () -> Unit
+) {
+    val imageView = container.getChildAt(0) as? PagerFriendlySubsamplingImageView ?: return
+    imageView.onSingleTap = onSingleTap
+    container.allowDisallowIntercept = { imageView.shouldOwnGesture() }
+    if (imageView.tag != cacheTag) {
+        imageView.orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
+        imageView.setImage(ImageSource.uri(uri))
+        imageView.tag = cacheTag
+    }
+}
+
 /**
- * SubsamplingScaleImageView subclass that lets parent HorizontalPager intercept
- * horizontal swipes whenever the image is at minimum scale (or panned to its left/right edge),
- * while preserving pinch-to-zoom, panning, and double-tap zoom.
+ * Intercepts SubsamplingScaleImageView's internal `parent.requestDisallowInterceptTouchEvent(true)`
+ * calls so Compose's HorizontalPager can smoothly intercept horizontal swipes when the image
+ * is zoomed out (or panned to a horizontal edge), while preserving pinch-zoom & double-tap zoom.
+ */
+private class PagerTouchBridgeLayout(context: Context) : FrameLayout(context) {
+    var allowDisallowIntercept: () -> Boolean = { false }
+
+    override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {
+        if (disallowIntercept && !allowDisallowIntercept()) {
+            super.requestDisallowInterceptTouchEvent(false)
+            return
+        }
+        super.requestDisallowInterceptTouchEvent(disallowIntercept)
+    }
+}
+
+/**
+ * SubsamplingScaleImageView subclass tuned for smooth Compose HorizontalPager interop.
  */
 @SuppressLint("ViewConstructor")
 private class PagerFriendlySubsamplingImageView(context: Context) : SubsamplingScaleImageView(context) {
     var onSingleTap: (() -> Unit)? = null
 
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var downX = 0f
     private var downY = 0f
+    private var isMultiTouch = false
+    private var gestureLockedToPager = false
+    private var gestureLockedToImage = false
+
     private val gestureDetector = GestureDetector(
         context,
         object : GestureDetector.SimpleOnGestureListener() {
@@ -952,57 +1014,95 @@ private class PagerFriendlySubsamplingImageView(context: Context) : SubsamplingS
         }
     )
 
+    fun shouldOwnGesture(): Boolean {
+        if (isMultiTouch) return true
+        if (gestureLockedToPager) return false
+        if (gestureLockedToImage) return true
+        return isZoomedIn()
+    }
+
+    override fun canScrollHorizontally(direction: Int): Boolean {
+        if (!isZoomedIn()) return false
+        val c = center ?: return false
+        val visibleHalfWidthInSource = (width / 2f) / scale
+        return if (direction < 0) {
+            c.x - visibleHalfWidthInSource > 2f
+        } else {
+            c.x + visibleHalfWidthInSource < sWidth - 2f
+        }
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
         gestureDetector.onTouchEvent(event)
-        val p = parent
-        if (p != null) {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    downX = event.x
-                    downY = event.y
-                    // Let pager claim horizontal swipe immediately when not zoomed in
-                    p.requestDisallowInterceptTouchEvent(isZoomedIn())
-                }
-                MotionEvent.ACTION_POINTER_DOWN -> {
-                    // Always keep multi-touch pinch gestures inside the image view
-                    p.requestDisallowInterceptTouchEvent(true)
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    if (event.pointerCount >= 2) {
-                        p.requestDisallowInterceptTouchEvent(true)
-                    } else if (!isZoomedIn()) {
-                        val dx = abs(event.x - downX)
-                        val dy = abs(event.y - downY)
-                        if (dx > dy) {
-                            p.requestDisallowInterceptTouchEvent(false)
-                        }
-                    } else {
-                        val dx = event.x - downX
-                        val dy = event.y - downY
-                        if (abs(dx) > abs(dy) && isAtHorizontalEdge(dx)) {
-                            p.requestDisallowInterceptTouchEvent(false)
+
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                isMultiTouch = false
+                gestureLockedToPager = false
+                gestureLockedToImage = false
+                // Disable single-finger pan when zoomed out so swipes never jitter the image
+                isPanEnabled = isZoomedIn()
+            }
+
+            MotionEvent.ACTION_POINTER_DOWN -> {
+                isMultiTouch = true
+                gestureLockedToPager = false
+                gestureLockedToImage = true
+                isPanEnabled = true
+                parent?.requestDisallowInterceptTouchEvent(true)
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (event.pointerCount >= 2 || isMultiTouch) {
+                    isMultiTouch = true
+                    isPanEnabled = true
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                } else {
+                    val dx = event.x - downX
+                    val dy = event.y - downY
+                    val moved = abs(dx) > touchSlop || abs(dy) > touchSlop
+                    if (moved && !gestureLockedToPager && !gestureLockedToImage) {
+                        val isHorizontal = abs(dx) > abs(dy) * 0.9f
+                        if (!isZoomedIn() && isHorizontal) {
+                            gestureLockedToPager = true
+                        } else if (isZoomedIn() && isHorizontal && isAtHorizontalEdge(dx)) {
+                            gestureLockedToPager = true
                         } else {
-                            p.requestDisallowInterceptTouchEvent(true)
+                            gestureLockedToImage = true
                         }
                     }
+                    isPanEnabled = isZoomedIn() && !gestureLockedToPager
                 }
             }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                isMultiTouch = false
+                gestureLockedToPager = false
+                gestureLockedToImage = false
+                isPanEnabled = true
+            }
         }
-        return super.onTouchEvent(event)
+
+        val handled = super.onTouchEvent(event)
+        // Re-assert disallowIntercept=false AFTER super.onTouchEvent so SSIV never overrides it
+        if (!shouldOwnGesture()) {
+            parent?.requestDisallowInterceptTouchEvent(false)
+        }
+        return handled
     }
 
     private fun isZoomedIn(): Boolean {
-        return isReady && scale > minScale * 1.05f
+        return isReady && minScale > 0f && scale > minScale * 1.04f
     }
 
     private fun isAtHorizontalEdge(dragDx: Float): Boolean {
         val c = center ?: return true
         val visibleHalfWidthInSource = (width / 2f) / scale
         return if (dragDx > 0f) {
-            // Dragging right -> check left edge
             c.x - visibleHalfWidthInSource <= 2f
         } else {
-            // Dragging left -> check right edge
             c.x + visibleHalfWidthInSource >= sWidth - 2f
         }
     }
@@ -1048,21 +1148,13 @@ fun ExternalMediaViewerScreen(
             )
             else -> AndroidView(
                 factory = { ctx ->
-                    PagerFriendlySubsamplingImageView(ctx).apply {
-                        orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
-                        setMinimumDpi(40)
-                        setDoubleTapZoomDpi(120)
-                        onSingleTap = { chromeVisible = !chromeVisible }
-                        setImage(ImageSource.uri(uri))
-                        tag = uri.toString()
+                    createPagerImageContainer(ctx, uri, uri.toString()) {
+                        chromeVisible = !chromeVisible
                     }
                 },
-                update = { view ->
-                    view.onSingleTap = { chromeVisible = !chromeVisible }
-                    if (view.tag != uri.toString()) {
-                        view.orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
-                        view.setImage(ImageSource.uri(uri))
-                        view.tag = uri.toString()
+                update = { container ->
+                    updatePagerImageContainer(container, uri, uri.toString()) {
+                        chromeVisible = !chromeVisible
                     }
                 },
                 modifier = Modifier.fillMaxSize()

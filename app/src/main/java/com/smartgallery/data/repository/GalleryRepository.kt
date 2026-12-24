@@ -409,67 +409,110 @@ class GalleryRepository(
      * deletes the public MediaStore row so system & OEM indexers cannot index them, and flips
      * `is_private = 1` in SQLite. Zero re-indexing required; all face/CLIP/WD14 tags stay intact.
      */
-    suspend fun moveMediaToVault(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        val vaultDir = getOrCreateVaultDirectory()
-        for (hash in fileHashes) {
-            val media = dao.getMediaByHash(hash) ?: continue
-            if (media.isPrivate == 1) continue
-
-            val srcFile = File(media.filePath)
-            val ext = srcFile.extension.ifEmpty { "bin" }
-            val vaultFileName = "$hash.$ext"
-            val targetVaultFile = File(vaultDir, vaultFileName)
-
-            val finalVaultPath = if (srcFile.exists()) {
-                val moved = srcFile.renameTo(targetVaultFile) || runCatching {
-                    srcFile.copyTo(targetVaultFile, overwrite = true)
-                    srcFile.delete()
-                    true
-                }.getOrDefault(false)
-                if (moved) targetVaultFile.absolutePath else return@withContext
-            } else {
-                File(vaultDir, vaultFileName).absolutePath
+    suspend fun moveMediaToVault(fileHashes: List<String>): com.smartgallery.core.storage.TrashOperationResult =
+        withContext(Dispatchers.IO) {
+            if (!SystemIntentHandler.hasAllFilesAccess()) {
+                return@withContext com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
             }
+            val vaultDir = getOrCreateVaultDirectory()
+            var affected = 0
+            var permissionDenied = false
 
-            // Remove public MediaStore entry using the proper image/video collection URI
-            media.mediaStoreId?.let { id ->
-                runCatching {
-                    val uri = ContentUris.withAppendedId(
-                        SystemIntentHandler.mediaStoreCollectionUri(media.mimeType),
-                        id
-                    )
-                    context.contentResolver.delete(uri, null, null)
+            for (hash in fileHashes) {
+                val media = dao.getMediaByHash(hash) ?: continue
+                if (media.isPrivate == 1) continue
+
+                val srcFile = File(media.filePath)
+                val ext = srcFile.extension.ifEmpty { "bin" }
+                val vaultFileName = "$hash.$ext"
+                val targetVaultFile = File(vaultDir, vaultFileName)
+
+                val finalVaultPath = if (srcFile.exists()) {
+                    val moved = runCatching {
+                        srcFile.renameTo(targetVaultFile) || run {
+                            srcFile.copyTo(targetVaultFile, overwrite = true)
+                            val deleted = srcFile.delete()
+                            if (!deleted) targetVaultFile.delete()
+                            deleted
+                        }
+                    }.getOrDefault(false)
+                    if (!moved) {
+                        permissionDenied = true
+                        continue
+                    }
+                    targetVaultFile.absolutePath
+                } else {
+                    File(vaultDir, vaultFileName).absolutePath
                 }
+
+                // Remove public MediaStore entry using the proper image/video collection URI
+                var removed = false
+                media.mediaStoreId?.let { id ->
+                    runCatching {
+                        val uri = ContentUris.withAppendedId(
+                            SystemIntentHandler.mediaStoreCollectionUri(media.mimeType),
+                            id
+                        )
+                        removed = context.contentResolver.delete(uri, null, null) > 0
+                    }
+                }
+                if (!removed && srcFile.exists().not()) {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(srcFile.absolutePath),
+                        null,
+                        null
+                    )
+                }
+
+                dao.markMovedToVault(fileHash = hash, vaultFilePath = finalVaultPath)
+                affected++
             }
 
-            // Flip is_private = 1 in SQLite keyed by file_hash -> All AI tags & face embeddings preserved!
-            dao.markMovedToVault(fileHash = hash, vaultFilePath = finalVaultPath)
+            when {
+                affected > 0 -> com.smartgallery.core.storage.TrashOperationResult.Success(affected)
+                permissionDenied -> com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
+                else -> com.smartgallery.core.storage.TrashOperationResult.Failed("Couldn't move item to Vault.")
+            }
         }
-    }
 
     /**
      * Restores files from the `.nomedia` Vault back to their original public folder
      * and notifies MediaScannerConnection while keeping all embeddings intact.
      */
-    suspend fun restoreMediaFromVault(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        for (hash in fileHashes) {
-            val media = dao.getMediaByHash(hash) ?: continue
-            if (media.isPrivate == 0) continue
+    suspend fun restoreMediaFromVault(fileHashes: List<String>): com.smartgallery.core.storage.TrashOperationResult =
+        withContext(Dispatchers.IO) {
+            if (!SystemIntentHandler.hasAllFilesAccess()) {
+                return@withContext com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
+            }
+            var affected = 0
+            var permissionDenied = false
 
-            val vaultFile = File(media.filePath)
-            val restoredPath = media.originalFolderPath
-                ?: "/storage/emulated/0/DCIM/Camera/${vaultFile.name}"
-            val restoredFile = File(restoredPath)
+            for (hash in fileHashes) {
+                val media = dao.getMediaByHash(hash) ?: continue
+                if (media.isPrivate == 0) continue
 
-            if (vaultFile.exists()) {
-                restoredFile.parentFile?.mkdirs()
-                val restored = vaultFile.renameTo(restoredFile) || runCatching {
-                    vaultFile.copyTo(restoredFile, overwrite = true)
-                    vaultFile.delete()
-                    true
-                }.getOrDefault(false)
+                val vaultFile = File(media.filePath)
+                val restoredPath = media.originalFolderPath
+                    ?: "/storage/emulated/0/DCIM/Camera/${vaultFile.name}"
+                val restoredFile = File(restoredPath)
 
-                if (restored) {
+                if (vaultFile.exists()) {
+                    restoredFile.parentFile?.mkdirs()
+                    val restored = runCatching {
+                        vaultFile.renameTo(restoredFile) || run {
+                            vaultFile.copyTo(restoredFile, overwrite = true)
+                            val deleted = vaultFile.delete()
+                            if (!deleted) restoredFile.delete()
+                            deleted
+                        }
+                    }.getOrDefault(false)
+
+                    if (!restored) {
+                        permissionDenied = true
+                        continue
+                    }
+
                     MediaScannerConnection.scanFile(
                         context,
                         arrayOf(restoredFile.absolutePath),
@@ -477,17 +520,23 @@ class GalleryRepository(
                         null
                     )
                 }
+
+                val restoredFolder = restoredFile.parentFile?.name ?: "Camera"
+                dao.markRestoredFromVault(
+                    fileHash = hash,
+                    restoredFilePath = restoredPath,
+                    restoredFolderName = restoredFolder,
+                    newMediaStoreId = null
+                )
+                affected++
             }
 
-            val restoredFolder = restoredFile.parentFile?.name ?: "Camera"
-            dao.markRestoredFromVault(
-                fileHash = hash,
-                restoredFilePath = restoredPath,
-                restoredFolderName = restoredFolder,
-                newMediaStoreId = null
-            )
+            when {
+                affected > 0 -> com.smartgallery.core.storage.TrashOperationResult.Success(affected)
+                permissionDenied -> com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
+                else -> com.smartgallery.core.storage.TrashOperationResult.Failed("Couldn't restore item from Vault.")
+            }
         }
-    }
 
     // =========================================================================
     // Helper Functions

@@ -3,6 +3,7 @@ package com.smartgallery
 import android.Manifest
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -26,7 +28,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -47,16 +52,20 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,13 +77,16 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -92,12 +104,20 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil3.compose.AsyncImage
 import com.smartgallery.core.intent.LaunchIntentMode
 import com.smartgallery.core.intent.SystemIntentHandler
 import com.smartgallery.core.security.VaultAuthManager
+import com.smartgallery.core.settings.AppPreferences
+import com.smartgallery.core.storage.StorageBucket
+import com.smartgallery.core.storage.StorageBucketAction
+import com.smartgallery.core.storage.StorageProfileSummary
+import com.smartgallery.core.storage.StorageProfiler
+import com.smartgallery.core.storage.TrashManager
 import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
@@ -119,14 +139,22 @@ class MainActivity : FragmentActivity() {
         enableEdgeToEdge()
 
         val database = SmartGalleryDatabase.getInstance(applicationContext)
-        val repository = GalleryRepository(applicationContext, database.galleryDao())
+        val trashManager = TrashManager(applicationContext, database.galleryDao())
+        val repository = GalleryRepository(applicationContext, database.galleryDao(), trashManager)
         val vaultAuthManager = VaultAuthManager(applicationContext)
+        val appPreferences = AppPreferences(applicationContext)
+        val storageProfiler = StorageProfiler(applicationContext, trashManager)
         val launchMode = SystemIntentHandler.parseInboundIntent(intent)
 
         setContent {
             SmartAIGalleryTheme {
                 val galleryViewModel: GalleryViewModel = viewModel(
-                    factory = GalleryViewModel.Factory(repository, vaultAuthManager)
+                    factory = GalleryViewModel.Factory(
+                        repository = repository,
+                        vaultAuthManager = vaultAuthManager,
+                        appPreferences = appPreferences,
+                        storageProfiler = storageProfiler
+                    )
                 )
 
                 SmartGalleryApp(
@@ -157,15 +185,84 @@ fun SmartGalleryApp(
     val vaultMedia by viewModel.vaultMedia.collectAsStateWithLifecycle()
     val trashedMedia by viewModel.trashedMedia.collectAsStateWithLifecycle()
 
+    // Hoisted grid states so closing the viewer NEVER resets scroll position
+    val timelineGridState = rememberLazyGridState()
+    val folderGridState = rememberLazyGridState()
+    val favoritesGridState = rememberLazyGridState()
+    val vaultGridState = rememberLazyGridState()
+
     var showExternalViewer by remember(launchMode) {
         mutableStateOf(launchMode is LaunchIntentMode.ExternalViewMode)
     }
     var showTopMenu by remember { mutableStateOf(false) }
+    var resumeTick by remember { mutableIntStateOf(0) }
+    var launchPermissionCheckDone by remember { mutableStateOf(false) }
+    var hasAllFiles by remember { mutableStateOf(SystemIntentHandler.hasAllFilesAccess()) }
+    var hasManageMedia by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                SystemIntentHandler.canManageMedia(context)
+        )
+    }
+
+    // Lifecycle observer: auto-lock Vault on minimize (ON_STOP) & refresh permission flags on ON_RESUME
+    DisposableEffect(activity, uiState.autoLockVaultOnMinimize) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> {
+                    if (!activity.isChangingConfigurations && uiState.autoLockVaultOnMinimize) {
+                        viewModel.lockVault()
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    val prevAllFiles = hasAllFiles
+                    val newAllFiles = SystemIntentHandler.hasAllFilesAccess()
+                    val newManageMedia = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                        SystemIntentHandler.canManageMedia(context)
+                    hasAllFiles = newAllFiles
+                    hasManageMedia = newManageMedia
+                    resumeTick++
+                    if (newAllFiles && newManageMedia) {
+                        viewModel.dismissPermissionPrompt()
+                    }
+                    if (!prevAllFiles && newAllFiles) {
+                        viewModel.syncMediaStore()
+                    }
+                }
+                else -> Unit
+            }
+        }
+        activity.lifecycle.addObserver(observer)
+        onDispose { activity.lifecycle.removeObserver(observer) }
+    }
+
+    // Protect Recents thumbnail preview when Vault is unlocked or viewing a private item
+    val viewingPrivateContent = (
+        uiState.activeTab == GalleryTab.LIBRARY &&
+            uiState.librarySection == LibrarySection.VAULT &&
+            uiState.isVaultUnlocked
+        ) || uiState.activeViewerMedia?.isPrivate == 1
+    DisposableEffect(activity, viewingPrivateContent) {
+        if (viewingPrivateContent) {
+            activity.window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+        onDispose {
+            activity.window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
         viewModel.syncMediaStore()
+        val missingSpecial = !SystemIntentHandler.hasAllFilesAccess() ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !SystemIntentHandler.canManageMedia(context))
+        if (!launchPermissionCheckDone && missingSpecial && launchMode !is LaunchIntentMode.ExternalViewMode) {
+            launchPermissionCheckDone = true
+            viewModel.requestPermissionPrompt()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -180,44 +277,23 @@ fun SmartGalleryApp(
         permissionLauncher.launch(perms)
     }
 
+    // Launch-time / on-demand storage permission onboarding dialog
+    if (uiState.permissionPromptRequested && (!hasAllFiles || !hasManageMedia)) {
+        StoragePermissionsDialog(
+            hasAllFiles = hasAllFiles,
+            hasManageMedia = hasManageMedia,
+            onRequestAllFiles = { SystemIntentHandler.requestManageExternalStorage(context) },
+            onRequestManageMedia = { SystemIntentHandler.requestManageMediaPermission(context) },
+            onDismiss = { viewModel.dismissPermissionPrompt() }
+        )
+    }
+
     if (showExternalViewer && launchMode is LaunchIntentMode.ExternalViewMode) {
         ExternalMediaViewerScreen(
             uri = launchMode.targetUri,
             mimeType = launchMode.mimeType,
             onBack = { activity.finish() },
             onOpenGallery = { showExternalViewer = false }
-        )
-        return
-    }
-
-    val activeViewerMedia = uiState.activeViewerMedia
-    if (activeViewerMedia != null) {
-        val liveViewerList = when (uiState.activeViewerSource) {
-            ViewerSource.TIMELINE -> timelineMedia
-            ViewerSource.FOLDER -> activeFolderMedia
-            ViewerSource.FAVORITES -> favoriteMedia
-            ViewerSource.VAULT -> vaultMedia
-            null -> uiState.activeViewerList
-        }.ifEmpty { uiState.activeViewerList.ifEmpty { listOf(activeViewerMedia) } }
-
-        DeepZoomMediaViewer(
-            mediaItems = liveViewerList,
-            activeMedia = activeViewerMedia,
-            exifMetadata = uiState.activeExifMetadata,
-            availableFolders = folders.map { it.folderName },
-            onActiveMediaChanged = { viewModel.updateActiveViewerMedia(it) },
-            onBack = { viewModel.closeMediaViewer() },
-            onToggleFavorite = { viewModel.toggleFavorite(it) },
-            onLocateInFolder = { viewModel.locateInFolder(it) },
-            onOpenExifInspector = { viewModel.loadExifInspector(it.fileHash) },
-            onDismissExifInspector = { viewModel.dismissExifInspector() },
-            onMoveToFolder = { target, folder -> viewModel.moveFileToFolder(target.fileHash, folder) },
-            onCopyToFolder = { target, folder -> viewModel.duplicateOrCopyFile(target.fileHash, folder) },
-            onDuplicate = { target -> viewModel.duplicateOrCopyFile(target.fileHash, null) },
-            onRename = { target, newName -> viewModel.renameFile(target.fileHash, newName) },
-            onMoveToVault = { target -> viewModel.moveMediaToVault(target.fileHash) },
-            onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
-            onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) }
         )
         return
     }
@@ -238,330 +314,463 @@ fun SmartGalleryApp(
         inFolderDetail -> uiState.selectedFolder.orEmpty()
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT -> "Private Vault"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH -> "Trash"
+        uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.STORAGE -> "Storage & cache"
+        uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.SETTINGS -> "Settings"
         uiState.activeTab == GalleryTab.TIMELINE -> "Photos"
         uiState.activeTab == GalleryTab.FOLDERS -> "Albums"
         uiState.activeTab == GalleryTab.FAVORITES -> "Favorites"
         else -> "Library"
     }
 
-    Scaffold(
-        topBar = {
-            if (uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive) {
-                TopAppBar(
-                    title = {
-                        OutlinedTextField(
-                            value = uiState.searchQuery,
-                            onValueChange = { viewModel.updateSearchQuery(it) },
-                            placeholder = { Text("Search photos or albums") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(24.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(end = 8.dp)
-                                .testTag("timeline_search_input")
-                        )
-                    },
-                    navigationIcon = {
-                        IconButton(onClick = { viewModel.setSearchActive(false) }) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
-                        }
-                    },
-                    actions = {
-                        if (uiState.searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { viewModel.updateSearchQuery("") }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
+    // Keep Scaffold & grids MOUNTED at all times; layer DeepZoomMediaViewer on top so Back never loses scroll!
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                if (uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive) {
+                    TopAppBar(
+                        title = {
+                            OutlinedTextField(
+                                value = uiState.searchQuery,
+                                onValueChange = { viewModel.updateSearchQuery(it) },
+                                placeholder = { Text("Search photos or albums") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(24.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 8.dp)
+                                    .testTag("timeline_search_input")
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { viewModel.setSearchActive(false) }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
                             }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
-                    )
-                )
-            } else {
-                TopAppBar(
-                    title = {
-                        Text(
-                            text = topTitle,
-                            style = MaterialTheme.typography.headlineMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    navigationIcon = {
-                        if (inFolderDetail) {
-                            IconButton(onClick = { viewModel.selectFolder(null) }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                            }
-                        } else if (inLibrarySubScreen) {
-                            IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.HOME) }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                            }
-                        }
-                    },
-                    actions = {
-                        if (uiState.activeTab == GalleryTab.TIMELINE) {
-                            IconButton(onClick = { viewModel.setSearchActive(true) }) {
-                                Icon(Icons.Default.Search, contentDescription = "Search")
-                            }
-                        }
-
-                        if (!inLibrarySubScreen) {
-                            Box {
-                                IconButton(onClick = { showTopMenu = true }) {
-                                    Icon(Icons.Default.MoreVert, contentDescription = "Menu")
+                        },
+                        actions = {
+                            if (uiState.searchQuery.isNotEmpty()) {
+                                IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear")
                                 }
-                                DropdownMenu(
-                                    expanded = showTopMenu,
-                                    onDismissRequest = { showTopMenu = false }
-                                ) {
-                                    DropdownMenuItem(
-                                        text = { Text("Refresh media") },
-                                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
-                                        onClick = {
-                                            showTopMenu = false
-                                            viewModel.syncMediaStore()
-                                        }
-                                    )
-                                    HorizontalDivider()
-                                    listOf(2, 3, 4, 5).forEach { cols ->
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background
+                        )
+                    )
+                } else {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = topTitle,
+                                style = MaterialTheme.typography.headlineMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        navigationIcon = {
+                            if (inFolderDetail) {
+                                IconButton(onClick = { viewModel.selectFolder(null) }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                }
+                            } else if (inLibrarySubScreen) {
+                                IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.HOME) }) {
+                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                }
+                            }
+                        },
+                        actions = {
+                            if (uiState.activeTab == GalleryTab.TIMELINE) {
+                                IconButton(onClick = { viewModel.setSearchActive(true) }) {
+                                    Icon(Icons.Default.Search, contentDescription = "Search")
+                                }
+                            }
+
+                            if (!inLibrarySubScreen) {
+                                Box {
+                                    IconButton(onClick = { showTopMenu = true }) {
+                                        Icon(Icons.Default.MoreVert, contentDescription = "Menu")
+                                    }
+                                    DropdownMenu(
+                                        expanded = showTopMenu,
+                                        onDismissRequest = { showTopMenu = false }
+                                    ) {
                                         DropdownMenuItem(
-                                            text = {
-                                                Text(
-                                                    if (uiState.gridColumns == cols) "$cols columns (current)"
-                                                    else "$cols columns"
-                                                )
-                                            },
+                                            text = { Text("Refresh media") },
+                                            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
                                             onClick = {
                                                 showTopMenu = false
-                                                viewModel.setGridColumns(cols)
+                                                viewModel.syncMediaStore()
                                             }
                                         )
+                                        DropdownMenuItem(
+                                            text = { Text("Settings") },
+                                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                            onClick = {
+                                                showTopMenu = false
+                                                viewModel.openLibrarySection(LibrarySection.SETTINGS)
+                                            }
+                                        )
+                                        HorizontalDivider()
+                                        listOf(2, 3, 4, 5).forEach { cols ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Text(
+                                                        if (uiState.gridColumns == cols) "$cols columns (current)"
+                                                        else "$cols columns"
+                                                    )
+                                                },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    viewModel.setGridColumns(cols, persistDefault = true)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }
-                        }
-                    },
-                    colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.background
-                    )
-                )
-            }
-        },
-        bottomBar = {
-            if (!inLibrarySubScreen) {
-                val navColors = NavigationBarItemDefaults.colors(
-                    selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    selectedTextColor = MaterialTheme.colorScheme.onBackground,
-                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                    unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                    NavigationBarItem(
-                        selected = uiState.activeTab == GalleryTab.TIMELINE,
-                        onClick = { viewModel.selectTab(GalleryTab.TIMELINE) },
-                        icon = {
-                            Icon(
-                                if (uiState.activeTab == GalleryTab.TIMELINE) Icons.Filled.PhotoLibrary
-                                else Icons.Outlined.PhotoLibrary,
-                                contentDescription = "Photos"
-                            )
                         },
-                        label = { Text("Photos", maxLines = 1, softWrap = false) },
-                        colors = navColors,
-                        modifier = Modifier.testTag("nav_tab_timeline")
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTab == GalleryTab.FOLDERS,
-                        onClick = { viewModel.selectTab(GalleryTab.FOLDERS) },
-                        icon = {
-                            Icon(
-                                if (uiState.activeTab == GalleryTab.FOLDERS) Icons.Filled.Folder
-                                else Icons.Outlined.Folder,
-                                contentDescription = "Albums"
-                            )
-                        },
-                        label = { Text("Albums", maxLines = 1, softWrap = false) },
-                        colors = navColors,
-                        modifier = Modifier.testTag("nav_tab_folders")
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTab == GalleryTab.FAVORITES,
-                        onClick = { viewModel.selectTab(GalleryTab.FAVORITES) },
-                        icon = {
-                            Icon(
-                                if (uiState.activeTab == GalleryTab.FAVORITES) Icons.Filled.Favorite
-                                else Icons.Outlined.FavoriteBorder,
-                                contentDescription = "Favorites"
-                            )
-                        },
-                        label = { Text("Favorites", maxLines = 1, softWrap = false) },
-                        colors = navColors,
-                        modifier = Modifier.testTag("nav_tab_favorites")
-                    )
-                    NavigationBarItem(
-                        selected = uiState.activeTab == GalleryTab.LIBRARY,
-                        onClick = { viewModel.selectTab(GalleryTab.LIBRARY) },
-                        icon = { Icon(Icons.Outlined.VideoLibrary, contentDescription = "Library") },
-                        label = { Text("Library", maxLines = 1, softWrap = false) },
-                        colors = navColors,
-                        modifier = Modifier.testTag("nav_tab_library")
-                    )
-                }
-            }
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            if (launchMode is LaunchIntentMode.PickerMode) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Select a photo or video to attach",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
-                    )
-                }
-            }
-
-            uiState.statusBannerMessage?.let { msg ->
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                        .clickable { viewModel.clearStatusBanner() }
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.background
                         )
-                        Icon(
-                            imageVector = Icons.Default.Close,
-                            contentDescription = "Dismiss",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+                    )
+                }
+            },
+            bottomBar = {
+                if (!inLibrarySubScreen) {
+                    val navColors = NavigationBarItemDefaults.colors(
+                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                        NavigationBarItem(
+                            selected = uiState.activeTab == GalleryTab.TIMELINE,
+                            onClick = { viewModel.selectTab(GalleryTab.TIMELINE) },
+                            icon = {
+                                Icon(
+                                    if (uiState.activeTab == GalleryTab.TIMELINE) Icons.Filled.PhotoLibrary
+                                    else Icons.Outlined.PhotoLibrary,
+                                    contentDescription = "Photos"
+                                )
+                            },
+                            label = { Text("Photos", maxLines = 1, softWrap = false) },
+                            colors = navColors,
+                            modifier = Modifier.testTag("nav_tab_timeline")
+                        )
+                        NavigationBarItem(
+                            selected = uiState.activeTab == GalleryTab.FOLDERS,
+                            onClick = { viewModel.selectTab(GalleryTab.FOLDERS) },
+                            icon = {
+                                Icon(
+                                    if (uiState.activeTab == GalleryTab.FOLDERS) Icons.Filled.Folder
+                                    else Icons.Outlined.Folder,
+                                    contentDescription = "Albums"
+                                )
+                            },
+                            label = { Text("Albums", maxLines = 1, softWrap = false) },
+                            colors = navColors,
+                            modifier = Modifier.testTag("nav_tab_folders")
+                        )
+                        NavigationBarItem(
+                            selected = uiState.activeTab == GalleryTab.FAVORITES,
+                            onClick = { viewModel.selectTab(GalleryTab.FAVORITES) },
+                            icon = {
+                                Icon(
+                                    if (uiState.activeTab == GalleryTab.FAVORITES) Icons.Filled.Favorite
+                                    else Icons.Outlined.FavoriteBorder,
+                                    contentDescription = "Favorites"
+                                )
+                            },
+                            label = { Text("Favorites", maxLines = 1, softWrap = false) },
+                            colors = navColors,
+                            modifier = Modifier.testTag("nav_tab_favorites")
+                        )
+                        NavigationBarItem(
+                            selected = uiState.activeTab == GalleryTab.LIBRARY,
+                            onClick = { viewModel.selectTab(GalleryTab.LIBRARY) },
+                            icon = { Icon(Icons.Outlined.VideoLibrary, contentDescription = "Library") },
+                            label = { Text("Library", maxLines = 1, softWrap = false) },
+                            colors = navColors,
+                            modifier = Modifier.testTag("nav_tab_library")
                         )
                     }
                 }
             }
-
-            when (uiState.activeTab) {
-                GalleryTab.TIMELINE -> {
-                    PinchZoomMediaGrid(
-                        mediaItems = timelineMedia,
-                        columns = uiState.gridColumns,
-                        highlightedFileHash = uiState.highlightedFileHash,
-                        onColumnsChanged = { viewModel.setGridColumns(it) },
-                        onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
-                        groupByDate = true,
-                        emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
-                        emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
-                            "Try a different filename or album name."
-                        } else {
-                            "Allow media access and tap Refresh from the menu."
-                        }
-                    )
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                if (launchMode is LaunchIntentMode.PickerMode) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Select a photo or video to attach",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
                 }
 
-                GalleryTab.FOLDERS -> {
-                    val selectedFolder = uiState.selectedFolder
-                    if (selectedFolder == null) {
-                        AlbumsGrid(
-                            folders = folders,
-                            onFolderClick = { viewModel.selectFolder(it.folderName) }
-                        )
-                    } else {
-                        BackHandler { viewModel.selectFolder(null) }
+                uiState.statusBannerMessage?.let { msg ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .clickable { viewModel.clearStatusBanner() }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Dismiss",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                when (uiState.activeTab) {
+                    GalleryTab.TIMELINE -> {
                         PinchZoomMediaGrid(
-                            mediaItems = activeFolderMedia,
+                            mediaItems = timelineMedia,
                             columns = uiState.gridColumns,
                             highlightedFileHash = uiState.highlightedFileHash,
                             onColumnsChanged = { viewModel.setGridColumns(it) },
-                            onMediaClick = { handleMediaClick(it, activeFolderMedia, ViewerSource.FOLDER) },
-                            emptyTitle = "This album is empty",
-                            emptySubtitle = "Photos and videos you add to $selectedFolder will appear here."
+                            onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
+                            gridState = timelineGridState,
+                            groupByDate = true,
+                            emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
+                            emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
+                                "Try a different filename or album name."
+                            } else {
+                                "Allow media access and tap Refresh from the menu."
+                            }
                         )
                     }
-                }
 
-                GalleryTab.FAVORITES -> {
-                    PinchZoomMediaGrid(
-                        mediaItems = favoriteMedia,
-                        columns = uiState.gridColumns,
-                        highlightedFileHash = uiState.highlightedFileHash,
-                        onColumnsChanged = { viewModel.setGridColumns(it) },
-                        onMediaClick = { handleMediaClick(it, favoriteMedia, ViewerSource.FAVORITES) },
-                        emptyTitle = "No favorites yet",
-                        emptySubtitle = "Tap the heart icon while viewing a photo to save it here."
-                    )
-                }
-
-                GalleryTab.LIBRARY -> {
-                    when (uiState.librarySection) {
-                        LibrarySection.HOME -> {
-                            LibraryHomeContent(
-                                trashedCount = trashedMedia.size,
-                                vaultCount = if (uiState.isVaultUnlocked) vaultMedia.size else null,
-                                hasAllFiles = SystemIntentHandler.hasAllFilesAccess(),
-                                hasManageMedia = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-                                    SystemIntentHandler.canManageMedia(context),
-                                onOpenVault = { viewModel.openLibrarySection(LibrarySection.VAULT) },
-                                onOpenTrash = { viewModel.openLibrarySection(LibrarySection.TRASH) },
-                                onRequestAllFiles = { SystemIntentHandler.requestManageExternalStorage(context) },
-                                onRequestManageMedia = { SystemIntentHandler.requestManageMediaPermission(context) }
+                    GalleryTab.FOLDERS -> {
+                        val selectedFolder = uiState.selectedFolder
+                        if (selectedFolder == null) {
+                            AlbumsGrid(
+                                folders = folders,
+                                onFolderClick = { viewModel.selectFolder(it.folderName) }
+                            )
+                        } else {
+                            BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                viewModel.selectFolder(null)
+                            }
+                            PinchZoomMediaGrid(
+                                mediaItems = activeFolderMedia,
+                                columns = uiState.gridColumns,
+                                highlightedFileHash = uiState.highlightedFileHash,
+                                onColumnsChanged = { viewModel.setGridColumns(it) },
+                                onMediaClick = { handleMediaClick(it, activeFolderMedia, ViewerSource.FOLDER) },
+                                gridState = folderGridState,
+                                emptyTitle = "This album is empty",
+                                emptySubtitle = "Photos and videos you add to $selectedFolder will appear here."
                             )
                         }
+                    }
 
-                        LibrarySection.VAULT -> {
-                            BackHandler { viewModel.openLibrarySection(LibrarySection.HOME) }
-                            PrivateVaultContent(
-                                activity = activity,
-                                vaultAuthManager = vaultAuthManager,
-                                isUnlocked = uiState.isVaultUnlocked,
-                                isCustomPinConfigured = uiState.isCustomPinConfigured,
-                                pinError = uiState.vaultPinError,
-                                vaultItems = vaultMedia,
-                                columns = uiState.gridColumns,
-                                onBiometricSuccess = { viewModel.onBiometricUnlockSuccess() },
-                                onVerifyPin = { viewModel.verifyVaultPin(it) },
-                                onUpdatePin = { viewModel.updateVaultPin(it) },
-                                onLockVault = { viewModel.lockVault() },
-                                onColumnsChanged = { viewModel.setGridColumns(it) },
-                                onMediaClick = { handleMediaClick(it, vaultMedia, ViewerSource.VAULT) }
-                            )
-                        }
+                    GalleryTab.FAVORITES -> {
+                        PinchZoomMediaGrid(
+                            mediaItems = favoriteMedia,
+                            columns = uiState.gridColumns,
+                            highlightedFileHash = uiState.highlightedFileHash,
+                            onColumnsChanged = { viewModel.setGridColumns(it) },
+                            onMediaClick = { handleMediaClick(it, favoriteMedia, ViewerSource.FAVORITES) },
+                            gridState = favoritesGridState,
+                            emptyTitle = "No favorites yet",
+                            emptySubtitle = "Tap the heart icon while viewing a photo to save it here."
+                        )
+                    }
 
-                        LibrarySection.TRASH -> {
-                            BackHandler { viewModel.openLibrarySection(LibrarySection.HOME) }
-                            TrashBinContent(
-                                trashedItems = trashedMedia,
-                                columns = uiState.gridColumns,
-                                onColumnsChanged = { viewModel.setGridColumns(it) },
-                                onRestoreItem = { viewModel.restoreFromTrash(it.fileHash) },
-                                onDeleteItemPermanently = { viewModel.purgeTrashPermanently(listOf(it.fileHash)) },
-                                onPurgeAll = { viewModel.purgeTrashPermanently(trashedMedia.map { it.fileHash }) }
-                            )
+                    GalleryTab.LIBRARY -> {
+                        when (uiState.librarySection) {
+                            LibrarySection.HOME -> {
+                                LibraryHomeContent(
+                                    trashedCount = trashedMedia.size,
+                                    vaultCount = if (uiState.isVaultUnlocked) vaultMedia.size else null,
+                                    hasAllFiles = hasAllFiles,
+                                    hasManageMedia = hasManageMedia,
+                                    onOpenVault = { viewModel.openLibrarySection(LibrarySection.VAULT) },
+                                    onOpenTrash = { viewModel.openLibrarySection(LibrarySection.TRASH) },
+                                    onOpenStorage = { viewModel.openLibrarySection(LibrarySection.STORAGE) },
+                                    onOpenSettings = { viewModel.openLibrarySection(LibrarySection.SETTINGS) },
+                                    onRequestPermissions = { viewModel.requestPermissionPrompt() }
+                                )
+                            }
+
+                            LibrarySection.VAULT -> {
+                                BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                    viewModel.openLibrarySection(LibrarySection.HOME)
+                                }
+                                PrivateVaultContent(
+                                    activity = activity,
+                                    vaultAuthManager = vaultAuthManager,
+                                    isUnlocked = uiState.isVaultUnlocked,
+                                    isCustomPinConfigured = uiState.isCustomPinConfigured,
+                                    pinError = uiState.vaultPinError,
+                                    vaultItems = vaultMedia,
+                                    columns = uiState.gridColumns,
+                                    gridState = vaultGridState,
+                                    onBiometricSuccess = { viewModel.onBiometricUnlockSuccess() },
+                                    onVerifyPin = { viewModel.verifyVaultPin(it) },
+                                    onUpdatePin = { viewModel.updateVaultPin(it) },
+                                    onLockVault = { viewModel.lockVault() },
+                                    onColumnsChanged = { viewModel.setGridColumns(it) },
+                                    onMediaClick = { handleMediaClick(it, vaultMedia, ViewerSource.VAULT) }
+                                )
+                            }
+
+                            LibrarySection.TRASH -> {
+                                BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                    viewModel.openLibrarySection(LibrarySection.HOME)
+                                }
+                                TrashBinContent(
+                                    trashedItems = trashedMedia,
+                                    columns = uiState.gridColumns,
+                                    onColumnsChanged = { viewModel.setGridColumns(it) },
+                                    onRestoreItem = { viewModel.restoreFromTrash(it.fileHash) },
+                                    onDeleteItemPermanently = { viewModel.purgeTrashPermanently(listOf(it.fileHash)) },
+                                    onPurgeAll = { viewModel.purgeTrashPermanently(trashedMedia.map { it.fileHash }) }
+                                )
+                            }
+
+                            LibrarySection.STORAGE -> {
+                                BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                    viewModel.openLibrarySection(LibrarySection.HOME)
+                                }
+                                StorageProfilingContent(
+                                    summary = uiState.storageProfile,
+                                    trashItemsCount = trashedMedia.size,
+                                    onRefresh = { viewModel.refreshStorageProfile() },
+                                    onClearBucket = { viewModel.clearStorageBucket(it.id) },
+                                    onClearAllCaches = { viewModel.clearAllCaches() },
+                                    onEmptyTrash = { viewModel.purgeTrashPermanently(trashedMedia.map { it.fileHash }) }
+                                )
+                            }
+
+                            LibrarySection.SETTINGS -> {
+                                BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                    viewModel.openLibrarySection(LibrarySection.HOME)
+                                }
+                                SettingsContent(
+                                    autoLockVaultOnMinimize = uiState.autoLockVaultOnMinimize,
+                                    defaultGridColumns = uiState.gridColumns,
+                                    hasAllFiles = hasAllFiles,
+                                    hasManageMedia = hasManageMedia,
+                                    onAutoLockChanged = { viewModel.setAutoLockVaultOnMinimize(it) },
+                                    onDefaultColumnsChanged = { viewModel.setGridColumns(it, persistDefault = true) },
+                                    onRequestAllFiles = { SystemIntentHandler.requestManageExternalStorage(context) },
+                                    onRequestManageMedia = { SystemIntentHandler.requestManageMediaPermission(context) },
+                                    onOpenStorage = { viewModel.openLibrarySection(LibrarySection.STORAGE) }
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+
+        // Full-screen Viewer overlay layered ABOVE the mounted Scaffold (preserves exact scroll position!)
+        val activeViewerMedia = uiState.activeViewerMedia
+        if (activeViewerMedia != null) {
+            val liveViewerList = when (uiState.activeViewerSource) {
+                ViewerSource.TIMELINE -> timelineMedia
+                ViewerSource.FOLDER -> activeFolderMedia
+                ViewerSource.FAVORITES -> favoriteMedia
+                ViewerSource.VAULT -> vaultMedia
+                null -> uiState.activeViewerList
+            }.ifEmpty { uiState.activeViewerList.ifEmpty { listOf(activeViewerMedia) } }
+
+            DeepZoomMediaViewer(
+                mediaItems = liveViewerList,
+                activeMedia = activeViewerMedia,
+                exifMetadata = uiState.activeExifMetadata,
+                availableFolders = folders.map { it.folderName },
+                onActiveMediaChanged = { viewModel.updateActiveViewerMedia(it) },
+                onBack = { viewModel.closeMediaViewer() },
+                onToggleFavorite = { viewModel.toggleFavorite(it) },
+                onLocateInFolder = { viewModel.locateInFolder(it) },
+                onOpenExifInspector = { viewModel.loadExifInspector(it.fileHash) },
+                onDismissExifInspector = { viewModel.dismissExifInspector() },
+                onMoveToFolder = { target, folder -> viewModel.moveFileToFolder(target.fileHash, folder) },
+                onCopyToFolder = { target, folder -> viewModel.duplicateOrCopyFile(target.fileHash, folder) },
+                onDuplicate = { target -> viewModel.duplicateOrCopyFile(target.fileHash, null) },
+                onRename = { target, newName -> viewModel.renameFile(target.fileHash, newName) },
+                onMoveToVault = { target -> viewModel.moveMediaToVault(target.fileHash) },
+                onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
+                onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) }
+            )
+        }
     }
+
+    // Keep unused reference clean for lifecycle re-reads
+    @Suppress("UNUSED_EXPRESSION")
+    resumeTick
+}
+
+@Composable
+private fun StoragePermissionsDialog(
+    hasAllFiles: Boolean,
+    hasManageMedia: Boolean,
+    onRequestAllFiles: () -> Unit,
+    onRequestManageMedia: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Allow file management") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Without these permissions, deleting or hiding photos can't actually move files on your device.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                PermissionRow(
+                    title = "All files access",
+                    subtitle = "Move, rename, trash, and lock files",
+                    granted = hasAllFiles,
+                    onAllow = onRequestAllFiles
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                    PermissionRow(
+                        title = "Manage media",
+                        subtitle = "Avoid repeated delete confirmations",
+                        granted = hasManageMedia,
+                        onAllow = onRequestManageMedia
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(onClick = onDismiss) {
+                Text(if (hasAllFiles && hasManageMedia) "Done" else "Not now")
+            }
+        }
+    )
 }
 
 @Composable
@@ -666,8 +875,9 @@ private fun LibraryHomeContent(
     hasManageMedia: Boolean,
     onOpenVault: () -> Unit,
     onOpenTrash: () -> Unit,
-    onRequestAllFiles: () -> Unit,
-    onRequestManageMedia: () -> Unit
+    onOpenStorage: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onRequestPermissions: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -679,7 +889,7 @@ private fun LibraryHomeContent(
         LibraryRowCard(
             icon = Icons.Default.Lock,
             title = "Private Vault",
-            subtitle = if (vaultCount != null) "$vaultCount hidden item${if (vaultCount == 1) "" else "s"}" else "Protected by biometrics or PIN",
+            subtitle = if (vaultCount != null) "$vaultCount hidden item${if (vaultCount == 1) "" else "s"}" else "Protected by biometrics or PIN • Auto-locks",
             onClick = onOpenVault
         )
         LibraryRowCard(
@@ -689,6 +899,18 @@ private fun LibraryHomeContent(
             onClick = onOpenTrash
         )
         LibraryRowCard(
+            icon = Icons.Default.Storage,
+            title = "Storage & cache",
+            subtitle = "Inspect thumbnails, clips, trash, and database usage",
+            onClick = onOpenStorage
+        )
+        LibraryRowCard(
+            icon = Icons.Default.Settings,
+            title = "Settings",
+            subtitle = "Security, grid layout, and permissions",
+            onClick = onOpenSettings
+        )
+        LibraryRowCard(
             icon = Icons.Default.AutoAwesome,
             title = "Smart search & people",
             subtitle = "On-device grouping and search coming soon",
@@ -696,12 +918,337 @@ private fun LibraryHomeContent(
             onClick = {}
         )
 
-        Spacer(modifier = Modifier.height(10.dp))
+        if (!hasAllFiles || !hasManageMedia) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onRequestPermissions)
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Security,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Finish storage setup",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Grant file permissions so Trash & Vault actually move files.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StorageProfilingContent(
+    summary: StorageProfileSummary,
+    trashItemsCount: Int,
+    onRefresh: () -> Unit,
+    onClearBucket: (StorageBucket) -> Unit,
+    onClearAllCaches: () -> Unit,
+    onEmptyTrash: () -> Unit
+) {
+    var confirmEmptyTrash by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Overview header + segmented storage bar (Morphe-style profiling)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(18.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = StorageProfiler.formatBytes(summary.totalBytes),
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Total profiled • ${StorageProfiler.formatBytes(summary.reclaimableCacheBytes)} clearable cache",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (summary.isLoading) {
+                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                    } else {
+                        IconButton(onClick = onRefresh) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Rescan storage")
+                        }
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                // Segmented horizontal usage bar
+                val nonZeroTotal = summary.totalBytes.coerceAtLeast(1L).toFloat()
+                val activeSegments = summary.buckets.filter { it.bytes > 0L }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    activeSegments.forEach { bucket ->
+                        val weight = (bucket.bytes.toFloat() / nonZeroTotal).coerceAtLeast(0.02f)
+                        Box(
+                            modifier = Modifier
+                                .weight(weight)
+                                .fillMaxHeight()
+                                .background(Color(bucket.colorArgb))
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                FilledTonalButton(
+                    onClick = onClearAllCaches,
+                    enabled = summary.reclaimableCacheBytes > 0L && !summary.isLoading,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Default.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        if (summary.reclaimableCacheBytes > 0L) {
+                            "Clear all cache (${StorageProfiler.formatBytes(summary.reclaimableCacheBytes)})"
+                        } else {
+                            "All cache clear"
+                        }
+                    )
+                }
+            }
+        }
+
+        // Individual category rows with one-tap delete buttons
+        summary.buckets.forEach { bucket ->
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(12.dp)
+                            .clip(CircleShape)
+                            .background(Color(bucket.colorArgb))
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = bucket.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val countLabel = bucket.itemCount?.let { "$it file${if (it == 1) "" else "s"} • " } ?: ""
+                        Text(
+                            text = "$countLabel${bucket.subtitle}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = StorageProfiler.formatBytes(bucket.bytes),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        when (bucket.action) {
+                            StorageBucketAction.CLEAR_CACHE -> {
+                                if (bucket.bytes > 0L) {
+                                    TextButton(
+                                        onClick = { onClearBucket(bucket) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Delete", color = MaterialTheme.colorScheme.primary)
+                                    }
+                                }
+                            }
+                            StorageBucketAction.EMPTY_TRASH -> {
+                                if (bucket.bytes > 0L || trashItemsCount > 0) {
+                                    TextButton(
+                                        onClick = { confirmEmptyTrash = true },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Empty", color = MaterialTheme.colorScheme.tertiary)
+                                    }
+                                }
+                            }
+                            StorageBucketAction.INFO_ONLY -> Unit
+                        }
+                    }
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    if (confirmEmptyTrash) {
+        AlertDialog(
+            onDismissRequest = { confirmEmptyTrash = false },
+            title = { Text("Empty Trash permanently?") },
+            text = { Text("This deletes all trashed items permanently and can't be undone.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmEmptyTrash = false
+                        onEmptyTrash()
+                    }
+                ) {
+                    Text("Delete all")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmEmptyTrash = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsContent(
+    autoLockVaultOnMinimize: Boolean,
+    defaultGridColumns: Int,
+    hasAllFiles: Boolean,
+    hasManageMedia: Boolean,
+    onAutoLockChanged: (Boolean) -> Unit,
+    onDefaultColumnsChanged: (Int) -> Unit,
+    onRequestAllFiles: () -> Unit,
+    onRequestManageMedia: () -> Unit,
+    onOpenStorage: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "Security",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                    Text(
+                        text = "Auto-lock Vault on minimize",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Locks Private Vault immediately whenever you leave or switch apps.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = autoLockVaultOnMinimize,
+                    onCheckedChange = onAutoLockChanged
+                )
+            }
+        }
+
+        Text(
+            text = "Display",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Default grid columns",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 3, 4, 5).forEach { cols ->
+                        FilterChip(
+                            selected = defaultGridColumns == cols,
+                            onClick = { onDefaultColumnsChanged(cols) },
+                            label = { Text("$cols") }
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            text = "Storage",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        LibraryRowCard(
+            icon = Icons.Default.Storage,
+            title = "Storage & cache profiler",
+            subtitle = "View breakdown and delete specific caches",
+            onClick = onOpenStorage
+        )
+
         Text(
             text = "Permissions",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
+            modifier = Modifier.padding(start = 4.dp)
         )
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -711,7 +1258,7 @@ private fun LibraryHomeContent(
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 PermissionRow(
                     title = "All files access",
-                    subtitle = "Needed for silent moves to Vault and Trash",
+                    subtitle = "Required for real Trash, Vault, Move & Rename",
                     granted = hasAllFiles,
                     onAllow = onRequestAllFiles
                 )
@@ -823,6 +1370,7 @@ private fun PrivateVaultContent(
     pinError: String?,
     vaultItems: List<MediaFileEntity>,
     columns: Int,
+    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
     onBiometricSuccess: () -> Unit,
     onVerifyPin: (String) -> Unit,
     onUpdatePin: (String) -> Unit,
@@ -856,7 +1404,7 @@ private fun PrivateVaultContent(
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Photos and videos here are hidden from your main gallery and other apps.",
+                text = "Auto-locks whenever you leave the app. Photos here are hidden from your main gallery and other apps.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -943,6 +1491,7 @@ private fun PrivateVaultContent(
                 highlightedFileHash = null,
                 onColumnsChanged = onColumnsChanged,
                 onMediaClick = onMediaClick,
+                gridState = gridState,
                 emptyTitle = "Vault is empty",
                 emptySubtitle = "Open any photo and choose More → Move to Private Vault."
             )

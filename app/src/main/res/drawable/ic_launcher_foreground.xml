@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Back stacked photo card -->
+    <path
+        android:fillColor="#334155"
+        android:pathData="M36,28 L72,28 C76.4,28 80,31.6 80,36 L80,68 C80,72.4 76.4,76 72,76 L36,76 C31.6,76 28,72.4 28,68 L28,36 C28,31.6 31.6,28 36,28 Z"
+        android:strokeAlpha="0.5"
+        android:fillAlpha="0.55" />
+
+    <!-- Main rounded photo frame -->
+    <path
+        android:pathData="M31,34 L77,34 C81.4,34 85,37.6 85,42 L85,74 C85,78.4 81.4,82 77,82 L31,82 C26.6,82 23,78.4 23,74 L23,42 C23,37.6 26.6,34 31,34 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:endX="85"
+                android:endY="82"
+                android:startX="23"
+                android:startY="34"
+                android:type="linear">
+                <item android:color="#2563EB" android:offset="0.0" />
+                <item android:color="#3B82F6" android:offset="0.45" />
+                <item android:color="#38BDF8" android:offset="1.0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Soft sun disc -->
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M67.5,47.5 m-6.5,0 a6.5,6.5 0 1,0 13,0 a6.5,6.5 0 1,0 -13,0" />
+
+    <!-- Distant mountain ridge -->
+    <path
+        android:fillColor="#DBEAFE"
+        android:fillAlpha="0.72"
+        android:pathData="M48,82 L66,58 L85,74 C85,78.4 81.4,82 77,82 Z" />
+
+    <!-- Foreground mountain ridge -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M23,74 L43,51 L69,82 L31,82 C26.6,82 23,78.4 23,74 Z" />
+</vector>

@@ -65,6 +65,11 @@ class SmartGalleryApplication : Application(), SingletonImageLoader.Factory {
         imageLoaderRef?.memoryCache?.clear()
     }
 
+    fun clearImageCaches() {
+        imageLoaderRef?.memoryCache?.clear()
+        runCatching { imageLoaderRef?.diskCache?.clear() }
+    }
+
     fun resumeThumbnails() {
         thumbnailsPaused = false
     }

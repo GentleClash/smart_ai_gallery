@@ -4,6 +4,11 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.smartgallery.core.security.VaultAuthManager
+import com.smartgallery.core.settings.AppPreferences
+import com.smartgallery.core.storage.StorageBucketId
+import com.smartgallery.core.storage.StorageProfileSummary
+import com.smartgallery.core.storage.StorageProfiler
+import com.smartgallery.core.storage.TrashOperationResult
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
@@ -30,7 +35,9 @@ enum class GalleryTab {
 enum class LibrarySection {
     HOME,
     VAULT,
-    TRASH
+    TRASH,
+    STORAGE,
+    SETTINGS
 }
 
 enum class ViewerSource {
@@ -43,9 +50,10 @@ enum class ViewerSource {
 data class GalleryUiState(
     val activeTab: GalleryTab = GalleryTab.TIMELINE,
     val librarySection: LibrarySection = LibrarySection.HOME,
-    val gridColumns: Int = 3,                     // Pinch-to-zoom 2..6 columns
-    val selectedFolder: String? = null,           // Inside Albums tab
-    val highlightedFileHash: String? = null,      // Set by "Show in album"
+    val gridColumns: Int = 3,
+    val autoLockVaultOnMinimize: Boolean = true,
+    val selectedFolder: String? = null,
+    val highlightedFileHash: String? = null,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val activeViewerMedia: MediaFileEntity? = null,
@@ -56,13 +64,17 @@ data class GalleryUiState(
     val isCustomPinConfigured: Boolean = false,
     val vaultPinError: String? = null,
     val isScanning: Boolean = false,
+    val permissionPromptRequested: Boolean = false,
+    val storageProfile: StorageProfileSummary = StorageProfileSummary(),
     val statusBannerMessage: String? = null
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class GalleryViewModel(
     private val repository: GalleryRepository,
-    private val vaultAuthManager: VaultAuthManager
+    private val vaultAuthManager: VaultAuthManager,
+    private val appPreferences: AppPreferences,
+    private val storageProfiler: StorageProfiler
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(GalleryUiState())
@@ -120,6 +132,16 @@ class GalleryViewModel(
                 _uiState.update { it.copy(isCustomPinConfigured = configured) }
             }
         }
+        viewModelScope.launch {
+            appPreferences.settings.collect { prefs ->
+                _uiState.update {
+                    it.copy(
+                        autoLockVaultOnMinimize = prefs.autoLockVaultOnMinimize,
+                        gridColumns = prefs.defaultGridColumns
+                    )
+                }
+            }
+        }
         syncMediaStore()
     }
 
@@ -143,6 +165,9 @@ class GalleryViewModel(
                 highlightedFileHash = null
             )
         }
+        if (section == LibrarySection.STORAGE) {
+            refreshStorageProfile()
+        }
     }
 
     fun setSearchActive(active: Boolean) {
@@ -154,9 +179,17 @@ class GalleryViewModel(
         }
     }
 
-    fun setGridColumns(columns: Int) {
+    fun setGridColumns(columns: Int, persistDefault: Boolean = false) {
         val clamped = columns.coerceIn(2, 6)
         _uiState.update { it.copy(gridColumns = clamped) }
+        if (persistDefault) {
+            viewModelScope.launch { appPreferences.setDefaultGridColumns(clamped) }
+        }
+    }
+
+    fun setAutoLockVaultOnMinimize(enabled: Boolean) {
+        _uiState.update { it.copy(autoLockVaultOnMinimize = enabled) }
+        viewModelScope.launch { appPreferences.setAutoLockVaultOnMinimize(enabled) }
     }
 
     fun updateSearchQuery(query: String) {
@@ -171,6 +204,14 @@ class GalleryViewModel(
                 highlightedFileHash = null
             )
         }
+    }
+
+    fun dismissPermissionPrompt() {
+        _uiState.update { it.copy(permissionPromptRequested = false) }
+    }
+
+    fun requestPermissionPrompt() {
+        _uiState.update { it.copy(permissionPromptRequested = true) }
     }
 
     fun openMediaViewer(
@@ -275,7 +316,10 @@ class GalleryViewModel(
                 }
             } else {
                 _uiState.update {
-                    it.copy(statusBannerMessage = "Couldn't move file. Check storage permissions.")
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Storage access required to move files."
+                    )
                 }
             }
         }
@@ -289,7 +333,7 @@ class GalleryViewModel(
                 }
             } else {
                 _uiState.update {
-                    it.copy(statusBannerMessage = "Couldn't rename file. Name may already exist.")
+                    it.copy(statusBannerMessage = "Couldn't rename file. Check permissions or duplicate name.")
                 }
             }
         }
@@ -312,7 +356,10 @@ class GalleryViewModel(
                 }
             } else {
                 _uiState.update {
-                    it.copy(statusBannerMessage = "Couldn't copy file.")
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Couldn't copy file. Check storage access."
+                    )
                 }
             }
         }
@@ -320,60 +367,128 @@ class GalleryViewModel(
 
     fun moveMediaToTrash(fileHash: String) {
         viewModelScope.launch {
-            repository.moveToTrash(listOf(fileHash))
-            _uiState.update { state ->
-                val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
-                state.copy(
-                    activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
-                    activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                    statusBannerMessage = "Moved to Trash"
-                )
+            when (val result = repository.moveToTrash(listOf(fileHash))) {
+                is TrashOperationResult.Success -> {
+                    _uiState.update { state ->
+                        val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
+                        state.copy(
+                            activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
+                            activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
+                            statusBannerMessage = "Moved to Trash"
+                        )
+                    }
+                }
+                is TrashOperationResult.PermissionRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            permissionPromptRequested = true,
+                            statusBannerMessage = "Allow storage access to delete files."
+                        )
+                    }
+                }
+                is TrashOperationResult.Failed -> {
+                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+                }
             }
         }
     }
 
     fun restoreFromTrash(fileHash: String) {
         viewModelScope.launch {
-            repository.restoreFromTrash(listOf(fileHash))
-            _uiState.update {
-                it.copy(statusBannerMessage = "Restored from Trash")
+            when (val result = repository.restoreFromTrash(listOf(fileHash))) {
+                is TrashOperationResult.Success -> {
+                    _uiState.update { it.copy(statusBannerMessage = "Restored from Trash") }
+                    refreshStorageProfile()
+                }
+                is TrashOperationResult.PermissionRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            permissionPromptRequested = true,
+                            statusBannerMessage = "Allow storage access to restore files."
+                        )
+                    }
+                }
+                is TrashOperationResult.Failed -> {
+                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+                }
             }
         }
     }
 
     fun purgeTrashPermanently(fileHashes: List<String>) {
         viewModelScope.launch {
-            repository.deletePermanently(fileHashes)
-            _uiState.update {
-                it.copy(statusBannerMessage = "Deleted permanently")
+            when (val result = repository.deletePermanently(fileHashes)) {
+                is TrashOperationResult.Success -> {
+                    _uiState.update { it.copy(statusBannerMessage = "Deleted permanently") }
+                    refreshStorageProfile()
+                }
+                is TrashOperationResult.PermissionRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            permissionPromptRequested = true,
+                            statusBannerMessage = "Allow storage access to permanently delete files."
+                        )
+                    }
+                }
+                is TrashOperationResult.Failed -> {
+                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+                }
             }
         }
     }
 
     fun moveMediaToVault(fileHash: String) {
         viewModelScope.launch {
-            repository.moveMediaToVault(listOf(fileHash))
-            _uiState.update { state ->
-                val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
-                state.copy(
-                    activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
-                    activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                    statusBannerMessage = "Moved to Private Vault"
-                )
+            when (val result = repository.moveMediaToVault(listOf(fileHash))) {
+                is TrashOperationResult.Success -> {
+                    _uiState.update { state ->
+                        val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
+                        state.copy(
+                            activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
+                            activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
+                            statusBannerMessage = "Moved to Private Vault"
+                        )
+                    }
+                }
+                is TrashOperationResult.PermissionRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            permissionPromptRequested = true,
+                            statusBannerMessage = "Allow storage access to move files to Private Vault."
+                        )
+                    }
+                }
+                is TrashOperationResult.Failed -> {
+                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+                }
             }
         }
     }
 
     fun restoreMediaFromVault(fileHash: String) {
         viewModelScope.launch {
-            repository.restoreMediaFromVault(listOf(fileHash))
-            _uiState.update { state ->
-                val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
-                state.copy(
-                    activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
-                    activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                    statusBannerMessage = "Removed from Private Vault"
-                )
+            when (val result = repository.restoreMediaFromVault(listOf(fileHash))) {
+                is TrashOperationResult.Success -> {
+                    _uiState.update { state ->
+                        val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
+                        state.copy(
+                            activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
+                            activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
+                            statusBannerMessage = "Removed from Private Vault"
+                        )
+                    }
+                }
+                is TrashOperationResult.PermissionRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            permissionPromptRequested = true,
+                            statusBannerMessage = "Allow storage access to restore files from Vault."
+                        )
+                    }
+                }
+                is TrashOperationResult.Failed -> {
+                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+                }
             }
         }
     }
@@ -388,9 +503,7 @@ class GalleryViewModel(
             if (valid) {
                 _uiState.update { it.copy(isVaultUnlocked = true, vaultPinError = null) }
             } else {
-                _uiState.update {
-                    it.copy(vaultPinError = "Incorrect PIN")
-                }
+                _uiState.update { it.copy(vaultPinError = "Incorrect PIN") }
             }
         }
     }
@@ -407,7 +520,56 @@ class GalleryViewModel(
     }
 
     fun lockVault() {
-        _uiState.update { it.copy(isVaultUnlocked = false) }
+        _uiState.update { state ->
+            val viewingPrivate = state.activeViewerMedia?.isPrivate == 1 ||
+                state.activeViewerSource == ViewerSource.VAULT
+            state.copy(
+                isVaultUnlocked = false,
+                activeViewerMedia = if (viewingPrivate) null else state.activeViewerMedia,
+                activeViewerSource = if (viewingPrivate) null else state.activeViewerSource,
+                activeViewerList = if (viewingPrivate) emptyList() else state.activeViewerList
+            )
+        }
+    }
+
+    fun refreshStorageProfile() {
+        viewModelScope.launch {
+            _uiState.update { it.copy(storageProfile = it.storageProfile.copy(isLoading = true)) }
+            val profile = storageProfiler.computeProfile(isVaultUnlocked = _uiState.value.isVaultUnlocked)
+            _uiState.update { it.copy(storageProfile = profile) }
+        }
+    }
+
+    fun clearStorageBucket(id: StorageBucketId) {
+        viewModelScope.launch {
+            val freed = storageProfiler.clearBucket(id)
+            _uiState.update {
+                it.copy(
+                    statusBannerMessage = if (freed > 0L) {
+                        "Freed ${StorageProfiler.formatBytes(freed)}"
+                    } else {
+                        "Already clear"
+                    }
+                )
+            }
+            refreshStorageProfile()
+        }
+    }
+
+    fun clearAllCaches() {
+        viewModelScope.launch {
+            val freed = storageProfiler.clearAllCaches()
+            _uiState.update {
+                it.copy(
+                    statusBannerMessage = if (freed > 0L) {
+                        "Cleared ${StorageProfiler.formatBytes(freed)} of cache"
+                    } else {
+                        "Caches are already clear"
+                    }
+                )
+            }
+            refreshStorageProfile()
+        }
     }
 
     fun syncMediaStore() {
@@ -433,11 +595,13 @@ class GalleryViewModel(
 
     class Factory(
         private val repository: GalleryRepository,
-        private val vaultAuthManager: VaultAuthManager
+        private val vaultAuthManager: VaultAuthManager,
+        private val appPreferences: AppPreferences,
+        private val storageProfiler: StorageProfiler
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
-            return GalleryViewModel(repository, vaultAuthManager) as T
+            return GalleryViewModel(repository, vaultAuthManager, appPreferences, storageProfiler) as T
         }
     }
 }

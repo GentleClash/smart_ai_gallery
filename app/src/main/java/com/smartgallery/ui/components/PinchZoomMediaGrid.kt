@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -59,6 +60,7 @@ import java.util.Locale
 import java.util.TimeZone
 
 private const val MILLIS_PER_DAY = 86_400_000L
+private const val THUMBNAIL_SIZE_PX = 384
 
 private sealed class GridEntry {
     data class DateHeader(val label: String, val key: String) : GridEntry()
@@ -69,8 +71,8 @@ private sealed class GridEntry {
  * Smooth, photo-first LazyVerticalGrid with:
  * - Multi-touch-only pinch-to-zoom column transitions (2..6 columns)
  * - Fast integer day-bucket grouping (formats only unique date headers)
- * - Coil 3 hash-keyed caching + contentType recycling for smooth scrolling
- * - Automatic scroll-to-item when "Show in album" sets [highlightedFileHash]
+ * - Fixed-size hash-keyed Coil 3 thumbnails for stutter-free column changes
+ * - Hoisted [gridState] support so closing the viewer preserves exact scroll position
  */
 @Composable
 fun PinchZoomMediaGrid(
@@ -80,11 +82,11 @@ fun PinchZoomMediaGrid(
     onColumnsChanged: (Int) -> Unit,
     onMediaClick: (MediaFileEntity) -> Unit,
     modifier: Modifier = Modifier,
+    gridState: LazyGridState = rememberLazyGridState(),
     groupByDate: Boolean = false,
     emptyTitle: String = "No photos or videos yet",
     emptySubtitle: String = "Your media will appear here once storage access is granted."
 ) {
-    val gridState = rememberLazyGridState()
     val currentColumns by rememberUpdatedState(columns)
     val currentOnColumnsChanged by rememberUpdatedState(onColumnsChanged)
     val currentOnMediaClick by rememberUpdatedState(onMediaClick)
@@ -237,6 +239,7 @@ private fun MediaGridCell(
     val imageRequest = remember(media.fileHash, media.filePath) {
         ImageRequest.Builder(context)
             .data(File(media.filePath))
+            .size(THUMBNAIL_SIZE_PX, THUMBNAIL_SIZE_PX)
             .memoryCacheKey(media.fileHash)
             .diskCacheKey(media.fileHash)
             .precision(Precision.INEXACT)

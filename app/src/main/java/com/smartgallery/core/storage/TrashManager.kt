@@ -9,12 +9,21 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 
+sealed class TrashOperationResult {
+    data class Success(val affectedCount: Int) : TrashOperationResult()
+    data object PermissionRequired : TrashOperationResult()
+    data class Failed(val reason: String) : TrashOperationResult()
+}
+
 /**
  * FR-1.4: Two-Stage Trash Manager.
  *
  * Moves trashed media into an app-managed `.trash/.nomedia/<file_hash>.<ext>` directory,
  * removes the public MediaStore row (handling both image & video collections), and sets
  * `is_trashed = 1` + `trashed_at = now` in Room without deleting embeddings or tags.
+ *
+ * Strictly avoids pseudo-deletes: never marks an existing file as trashed in Room if the
+ * physical file move / MediaStore removal fails due to missing storage permissions.
  */
 class TrashManager(
     private val context: Context,
@@ -35,71 +44,127 @@ class TrashManager(
         return trashDir
     }
 
-    suspend fun moveToTrash(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        val trashDir = getOrCreateTrashDirectory()
-        val now = System.currentTimeMillis()
-        for (hash in fileHashes) {
-            val media = dao.getMediaByHash(hash) ?: continue
-            if (media.isTrashed == 1) continue
-
-            val srcFile = File(media.filePath)
-            val ext = srcFile.extension.ifEmpty { "bin" }
-            val targetTrashFile = File(trashDir, "$hash.$ext")
-
-            val finalTrashPath = if (srcFile.exists()) {
-                val moved = srcFile.renameTo(targetTrashFile) || runCatching {
-                    srcFile.copyTo(targetTrashFile, overwrite = true)
-                    srcFile.delete()
-                    true
-                }.getOrDefault(false)
-                if (moved) targetTrashFile.absolutePath else media.filePath
-            } else {
-                media.filePath
+    suspend fun moveToTrash(fileHashes: List<String>): TrashOperationResult =
+        withContext(Dispatchers.IO) {
+            if (!SystemIntentHandler.hasAllFilesAccess()) {
+                return@withContext TrashOperationResult.PermissionRequired
             }
 
-            if (media.isPrivate == 0) {
-                media.mediaStoreId?.let { id ->
-                    runCatching {
-                        val uri = ContentUris.withAppendedId(
-                            SystemIntentHandler.mediaStoreCollectionUri(media.mimeType),
-                            id
-                        )
-                        context.contentResolver.delete(uri, null, null)
+            val trashDir = getOrCreateTrashDirectory()
+            val now = System.currentTimeMillis()
+            var affected = 0
+            var permissionDenied = false
+
+            for (hash in fileHashes) {
+                val media = dao.getMediaByHash(hash) ?: continue
+                if (media.isTrashed == 1) continue
+
+                val srcFile = File(media.filePath)
+                val ext = srcFile.extension.ifEmpty { "bin" }
+                val targetTrashFile = File(trashDir, "$hash.$ext")
+
+                var mediaStoreRemoved = false
+                val finalTrashPath = if (srcFile.exists()) {
+                    val moved = runCatching {
+                        srcFile.renameTo(targetTrashFile) || run {
+                            srcFile.copyTo(targetTrashFile, overwrite = true)
+                            val deleted = srcFile.delete()
+                            if (!deleted) {
+                                // Clean up partial copy to avoid duplicating the user's file
+                                targetTrashFile.delete()
+                            }
+                            deleted
+                        }
+                    }.getOrElse {
+                        permissionDenied = true
+                        false
                     }
+
+                    if (!moved) {
+                        // Do NOT pseudo-delete in DB if the file is still sitting in its original folder
+                        permissionDenied = true
+                        continue
+                    }
+
+                    if (media.isPrivate == 0) {
+                        media.mediaStoreId?.let { id ->
+                            runCatching {
+                                val uri = ContentUris.withAppendedId(
+                                    SystemIntentHandler.mediaStoreCollectionUri(media.mimeType),
+                                    id
+                                )
+                                mediaStoreRemoved = context.contentResolver.delete(uri, null, null) > 0
+                            }
+                        }
+                        if (!mediaStoreRemoved) {
+                            // Ensure Android MediaScanner drops the old public path promptly
+                            MediaScannerConnection.scanFile(
+                                context,
+                                arrayOf(srcFile.absolutePath),
+                                null,
+                                null
+                            )
+                        }
+                    }
+
+                    targetTrashFile.absolutePath
+                } else {
+                    // Already gone on disk — clean up MediaStore reference and mark trashed
+                    media.filePath
                 }
+
+                dao.markMovedToTrash(
+                    fileHash = hash,
+                    trashFilePath = finalTrashPath,
+                    timestamp = now
+                )
+                affected++
             }
 
-            dao.markMovedToTrash(
-                fileHash = hash,
-                trashFilePath = finalTrashPath,
-                timestamp = now
-            )
+            when {
+                affected > 0 -> TrashOperationResult.Success(affected)
+                permissionDenied -> TrashOperationResult.PermissionRequired
+                else -> TrashOperationResult.Failed("Couldn't move item to Trash.")
+            }
         }
-    }
 
-    suspend fun restoreFromTrash(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        for (hash in fileHashes) {
-            val media = dao.getMediaByHash(hash) ?: continue
-            if (media.isTrashed == 0) continue
+    suspend fun restoreFromTrash(fileHashes: List<String>): TrashOperationResult =
+        withContext(Dispatchers.IO) {
+            var affected = 0
+            var permissionDenied = false
 
-            val currentFile = File(media.filePath)
-            val targetPath = if (media.isPrivate == 1) {
-                // Keep private vaulted files inside the Vault directory on restore
-                media.filePath
-            } else {
-                media.originalFolderPath ?: media.filePath
-            }
-            val targetFile = File(targetPath)
+            for (hash in fileHashes) {
+                val media = dao.getMediaByHash(hash) ?: continue
+                if (media.isTrashed == 0) continue
 
-            if (media.isPrivate == 0 && currentFile.exists() && currentFile.absolutePath != targetFile.absolutePath) {
-                targetFile.parentFile?.mkdirs()
-                val restored = currentFile.renameTo(targetFile) || runCatching {
-                    currentFile.copyTo(targetFile, overwrite = true)
-                    currentFile.delete()
-                    true
-                }.getOrDefault(false)
+                val currentFile = File(media.filePath)
+                val targetPath = if (media.isPrivate == 1) {
+                    media.filePath
+                } else {
+                    media.originalFolderPath ?: media.filePath
+                }
+                val targetFile = File(targetPath)
 
-                if (restored) {
+                if (media.isPrivate == 0 && currentFile.exists() && currentFile.absolutePath != targetFile.absolutePath) {
+                    if (!SystemIntentHandler.hasAllFilesAccess()) {
+                        permissionDenied = true
+                        continue
+                    }
+                    targetFile.parentFile?.mkdirs()
+                    val restored = runCatching {
+                        currentFile.renameTo(targetFile) || run {
+                            currentFile.copyTo(targetFile, overwrite = true)
+                            val deleted = currentFile.delete()
+                            if (!deleted) targetFile.delete()
+                            deleted
+                        }
+                    }.getOrDefault(false)
+
+                    if (!restored) {
+                        permissionDenied = true
+                        continue
+                    }
+
                     MediaScannerConnection.scanFile(
                         context,
                         arrayOf(targetFile.absolutePath),
@@ -107,53 +172,86 @@ class TrashManager(
                         null
                     )
                 }
+
+                val restoredFolder = if (media.isPrivate == 1) {
+                    "Vault (.nomedia)"
+                } else {
+                    targetFile.parentFile?.name ?: media.folderName
+                }
+
+                dao.markRestoredFromTrash(
+                    fileHash = hash,
+                    restoredFilePath = if (media.isPrivate == 1) media.filePath else targetPath,
+                    restoredFolderName = restoredFolder
+                )
+                affected++
             }
 
-            val restoredFolder = if (media.isPrivate == 1) {
-                "Vault (.nomedia)"
-            } else {
-                targetFile.parentFile?.name ?: media.folderName
+            when {
+                affected > 0 -> TrashOperationResult.Success(affected)
+                permissionDenied -> TrashOperationResult.PermissionRequired
+                else -> TrashOperationResult.Failed("Couldn't restore item.")
             }
-
-            dao.markRestoredFromTrash(
-                fileHash = hash,
-                restoredFilePath = if (media.isPrivate == 1) media.filePath else targetPath,
-                restoredFolderName = restoredFolder
-            )
         }
-    }
 
     suspend fun purgeExpiredTrash(retentionDays: Int = 30): Int = withContext(Dispatchers.IO) {
         val cutoff = System.currentTimeMillis() - (retentionDays * 24L * 60L * 60L * 1000L)
         val expired = dao.getExpiredTrashedMedia(cutoff)
         if (expired.isNotEmpty()) {
-            deletePermanently(expired.map { it.fileHash })
+            when (val res = deletePermanently(expired.map { it.fileHash })) {
+                is TrashOperationResult.Success -> res.affectedCount
+                else -> 0
+            }
+        } else {
+            0
         }
-        expired.size
     }
 
-    suspend fun deletePermanently(fileHashes: List<String>) = withContext(Dispatchers.IO) {
-        for (hash in fileHashes) {
-            val media = dao.getMediaByHash(hash) ?: continue
-            val file = File(media.filePath)
-            if (file.exists()) {
-                runCatching { file.delete() }
-            }
-            media.mediaStoreId?.let { id ->
-                runCatching {
-                    val uri = ContentUris.withAppendedId(
-                        SystemIntentHandler.mediaStoreCollectionUri(media.mimeType),
-                        id
-                    )
-                    context.contentResolver.delete(uri, null, null)
+    suspend fun deletePermanently(fileHashes: List<String>): TrashOperationResult =
+        withContext(Dispatchers.IO) {
+            val deletedHashes = mutableListOf<String>()
+            var permissionDenied = false
+
+            for (hash in fileHashes) {
+                val media = dao.getMediaByHash(hash) ?: continue
+                val file = File(media.filePath)
+                var removedFromDisk = !file.exists()
+
+                if (!removedFromDisk) {
+                    removedFromDisk = runCatching { file.delete() }.getOrDefault(false)
                 }
+
+                if (!removedFromDisk && media.mediaStoreId != null) {
+                    removedFromDisk = runCatching {
+                        val uri = ContentUris.withAppendedId(
+                            SystemIntentHandler.mediaStoreCollectionUri(media.mimeType),
+                            media.mediaStoreId
+                        )
+                        context.contentResolver.delete(uri, null, null) > 0
+                    }.getOrDefault(false)
+                }
+
+                if (!removedFromDisk) {
+                    permissionDenied = true
+                    continue
+                }
+
+                // Remove any extracted Motion Photo cache file
+                val cachedMotion = File(context.cacheDir, "motion_photos/$hash.mp4")
+                if (cachedMotion.exists()) {
+                    runCatching { cachedMotion.delete() }
+                }
+                deletedHashes.add(hash)
             }
-            // Remove any extracted Motion Photo cache file
-            val cachedMotion = File(context.cacheDir, "motion_photos/$hash.mp4")
-            if (cachedMotion.exists()) {
-                runCatching { cachedMotion.delete() }
+
+            if (deletedHashes.isNotEmpty()) {
+                dao.deletePermanentlyByHashes(deletedHashes)
+            }
+
+            when {
+                deletedHashes.isNotEmpty() -> TrashOperationResult.Success(deletedHashes.size)
+                permissionDenied -> TrashOperationResult.PermissionRequired
+                else -> TrashOperationResult.Failed("Couldn't delete item permanently.")
             }
         }
-        dao.deletePermanentlyByHashes(fileHashes)
-    }
 }

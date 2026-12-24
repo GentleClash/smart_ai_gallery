@@ -1,4 +1,4 @@
-name: Build Android Debug APK
+name: Build Android APK
 
 on:
   push:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 jobs:
-  build-debug-apk:
+  build-apk:
     runs-on: ubuntu-latest
 
     steps:
@@ -35,12 +35,19 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --no-scan
+      - name: Build Optimized Release APKs (R8 + ABI split)
+        run: gradle assembleRelease --no-daemon --no-scan
 
-      - name: Upload Debug APK artifact
+      - name: Upload arm64-v8a APK (recommended for modern phones)
         uses: actions/upload-artifact@v4
         with:
-          name: smart-ai-gallery-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: smart-ai-gallery-arm64-apk
+          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          retention-days: 30
+
+      - name: Upload armeabi-v7a APK (32-bit fallback)
+        uses: actions/upload-artifact@v4
+        with:
+          name: smart-ai-gallery-armv7-apk
+          path: app/build/outputs/apk/release/app-armeabi-v7a-release.apk
           retention-days: 30
