@@ -4,7 +4,6 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
-import androidx.room.Transaction
 import com.smartgallery.data.local.entity.ClusterConstraintEntity
 import com.smartgallery.data.local.entity.DetectedFaceEntity
 import com.smartgallery.data.local.entity.FolderSummary
@@ -17,26 +16,29 @@ import kotlinx.coroutines.flow.Flow
 interface GalleryDao {
 
     // =========================================================================
-    // FR-1.1: Timeline, Folders, Favorites, AI Virtual Albums
+    // Chunked paging queries (prevents 2MB CursorWindow IllegalStateException
+    // on large 7,000-100,000+ item galleries)
     // =========================================================================
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_private = 0 AND is_trashed = 0
-        ORDER BY date_modified DESC
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit OFFSET :offset
         """
     )
-    fun observeTimelineMedia(): Flow<List<MediaFileEntity>>
+    suspend fun getTimelineMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_private = 0 AND is_trashed = 0 AND folder_name = :folderName
-        ORDER BY date_modified DESC
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit OFFSET :offset
         """
     )
-    fun observeFolderMedia(folderName: String): Flow<List<MediaFileEntity>>
+    suspend fun getFolderMediaPage(folderName: String, limit: Int, offset: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -58,19 +60,11 @@ interface GalleryDao {
         """
         SELECT * FROM media_files
         WHERE is_private = 0 AND is_trashed = 0 AND is_favorite = 1
-        ORDER BY date_modified DESC
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit OFFSET :offset
         """
     )
-    fun observeFavoriteMedia(): Flow<List<MediaFileEntity>>
-
-    @Query(
-        """
-        SELECT * FROM media_files
-        WHERE is_private = 0 AND is_trashed = 0 AND is_2d_illustration = :is2dIllustration
-        ORDER BY date_modified DESC
-        """
-    )
-    fun observeMediaByDomain(is2dIllustration: Int): Flow<List<MediaFileEntity>>
+    suspend fun getFavoriteMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -82,41 +76,35 @@ interface GalleryDao {
             OR m.folder_name LIKE '%' || :query || '%'
             OR t.tag_name LIKE '%' || :query || '%'
         )
-        ORDER BY m.date_modified DESC
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit OFFSET :offset
         """
     )
-    fun searchPublicMedia(query: String): Flow<List<MediaFileEntity>>
+    suspend fun searchPublicMediaPage(query: String, limit: Int, offset: Int): List<MediaFileEntity>
 
     // =========================================================================
-    // FR-1.4: Two-Stage Trash Bin (30-Day Auto-Purge, Embeddings Intact)
+    // FR-1.4: Two-Stage Trash Bin (chunked reads, embeddings preserved)
     // =========================================================================
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_trashed = 1 AND is_private = 0
-        ORDER BY trashed_at DESC
+        ORDER BY trashed_at DESC, file_hash ASC
+        LIMIT :limit OFFSET :offset
         """
     )
-    fun observeTrashedMedia(): Flow<List<MediaFileEntity>>
+    suspend fun getTrashedMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_trashed = 1
-        ORDER BY trashed_at DESC
+        ORDER BY trashed_at DESC, file_hash ASC
+        LIMIT :limit OFFSET :offset
         """
     )
-    fun observeAllTrashedMedia(): Flow<List<MediaFileEntity>>
-
-    @Query(
-        """
-        UPDATE media_files
-        SET is_trashed = 1, trashed_at = :timestamp
-        WHERE file_hash IN (:fileHashes)
-        """
-    )
-    suspend fun moveToTrash(fileHashes: List<String>, timestamp: Long = System.currentTimeMillis())
+    suspend fun getAllTrashedMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -134,15 +122,6 @@ interface GalleryDao {
         trashFilePath: String,
         timestamp: Long = System.currentTimeMillis()
     )
-
-    @Query(
-        """
-        UPDATE media_files
-        SET is_trashed = 0, trashed_at = NULL
-        WHERE file_hash IN (:fileHashes)
-        """
-    )
-    suspend fun restoreFromTrash(fileHashes: List<String>)
 
     @Query(
         """
@@ -165,25 +144,41 @@ interface GalleryDao {
         """
         SELECT * FROM media_files
         WHERE is_trashed = 1 AND trashed_at IS NOT NULL AND trashed_at < :expirationCutoff
+        LIMIT :limit OFFSET :offset
         """
     )
-    suspend fun getExpiredTrashedMedia(expirationCutoff: Long): List<MediaFileEntity>
+    suspend fun getExpiredTrashedMediaPage(expirationCutoff: Long, limit: Int, offset: Int): List<MediaFileEntity>
+
+    suspend fun getExpiredTrashedMedia(expirationCutoff: Long): List<MediaFileEntity> {
+        val result = mutableListOf<MediaFileEntity>()
+        var offset = 0
+        val pageSize = 400
+        while (true) {
+            val page = getExpiredTrashedMediaPage(expirationCutoff, pageSize, offset)
+            if (page.isEmpty()) break
+            result.addAll(page)
+            if (page.size < pageSize) break
+            offset += pageSize
+        }
+        return result
+    }
 
     @Query("DELETE FROM media_files WHERE file_hash IN (:fileHashes)")
     suspend fun deletePermanentlyByHashes(fileHashes: List<String>)
 
     // =========================================================================
-    // FR-1.5: Biometric Private Vault (.nomedia, Zero Re-Indexing)
+    // FR-1.5: Biometric Private Vault (.nomedia, chunked reads)
     // =========================================================================
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_private = 1 AND is_trashed = 0
-        ORDER BY date_modified DESC
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit OFFSET :offset
         """
     )
-    fun observeVaultMedia(): Flow<List<MediaFileEntity>>
+    suspend fun getVaultMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -217,11 +212,17 @@ interface GalleryDao {
     )
 
     // =========================================================================
-    // Section 3.1 & FR-2.1: Hash-Persistent Upsert (Skip AI on Move/Rename!)
+    // Hash-Persistent Lookup & Upsert (supports moves, renames, AND duplicate copies!)
     // =========================================================================
 
     @Query("SELECT * FROM media_files WHERE file_hash = :fileHash LIMIT 1")
     suspend fun getMediaByHash(fileHash: String): MediaFileEntity?
+
+    @Query("SELECT * FROM media_files WHERE file_path = :filePath LIMIT 1")
+    suspend fun getMediaByPath(filePath: String): MediaFileEntity?
+
+    @Query("SELECT * FROM media_files WHERE content_hash = :contentHash OR file_hash = :contentHash")
+    suspend fun getMediaByContentHash(contentHash: String): List<MediaFileEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMediaIgnore(media: MediaFileEntity): Long
@@ -246,35 +247,15 @@ interface GalleryDao {
         isPrivate: Int
     )
 
-    /**
-     * Blueprint Section 3.1 Step 1:
-     * "Hash exists in DB? -> YES: Update file_path / is_private flag only (Skip AI!)"
-     */
-    @Transaction
-    suspend fun upsertMediaPreservingAiIndex(incoming: MediaFileEntity): Boolean {
-        val existing = getMediaByHash(incoming.fileHash)
-        return if (existing != null) {
-            updateMovedFileMetadataOnly(
-                fileHash = incoming.fileHash,
-                filePath = incoming.filePath,
-                folderName = incoming.folderName,
-                mediaStoreId = incoming.mediaStoreId,
-                dateModified = incoming.dateModified,
-                isPrivate = existing.isPrivate
-            )
-            false // Existing hash matched -> AI pipeline skipped!
-        } else {
-            insertMediaIgnore(incoming)
-            true // Newly ingested content hash
-        }
-    }
-
     // =========================================================================
-    // FR-1.1 / FR-1.3: Favorites, File Ops & Tags/Faces Inspection
+    // Favorites, Batch Actions & Tags/Faces Inspection
     // =========================================================================
 
     @Query("UPDATE media_files SET is_favorite = :isFavorite WHERE file_hash = :fileHash")
     suspend fun setFavorite(fileHash: String, isFavorite: Int)
+
+    @Query("UPDATE media_files SET is_favorite = :isFavorite WHERE file_hash IN (:fileHashes)")
+    suspend fun setFavoritesBatch(fileHashes: List<String>, isFavorite: Int)
 
     @Query("SELECT * FROM media_tags WHERE file_hash = :fileHash ORDER BY confidence DESC")
     suspend fun getTagsForFile(fileHash: String): List<MediaTagEntity>

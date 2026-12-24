@@ -19,7 +19,7 @@ import com.smartgallery.data.local.entity.PersonClusterEntity
         ClusterConstraintEntity::class,
         MediaTagEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class SmartGalleryDatabase : RoomDatabase() {
@@ -44,6 +44,7 @@ abstract class SmartGalleryDatabase : RoomDatabase() {
                 SmartGalleryDatabase::class.java,
                 DB_NAME
             )
+                .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                 .fallbackToDestructiveMigration(dropAllTables = true)
                 .build()
         }

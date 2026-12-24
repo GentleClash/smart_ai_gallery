@@ -6,6 +6,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -25,7 +27,9 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MotionPhotosOn
@@ -37,15 +41,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -53,6 +64,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.smartgallery.data.local.entity.MediaFileEntity
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -70,8 +82,9 @@ private sealed class GridEntry {
 /**
  * Smooth, photo-first LazyVerticalGrid with:
  * - Multi-touch-only pinch-to-zoom column transitions (2..6 columns)
- * - Fast integer day-bucket grouping (formats only unique date headers)
- * - Fixed-size hash-keyed Coil 3 thumbnails for stutter-free column changes
+ * - Long-press to select + glide/drag multi-select with edge auto-scroll
+ * - Fast integer day-bucket grouping
+ * - Fixed-size hash-keyed Coil 3 thumbnails
  * - Hoisted [gridState] support so closing the viewer preserves exact scroll position
  */
 @Composable
@@ -84,12 +97,30 @@ fun PinchZoomMediaGrid(
     modifier: Modifier = Modifier,
     gridState: LazyGridState = rememberLazyGridState(),
     groupByDate: Boolean = false,
+    selectedHashes: Set<String> = emptySet(),
+    selectionMode: Boolean = selectedHashes.isNotEmpty(),
+    onSelectionChanged: ((Set<String>) -> Unit)? = null,
     emptyTitle: String = "No photos or videos yet",
     emptySubtitle: String = "Your media will appear here once storage access is granted."
 ) {
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val edgeZonePx = with(density) { 72.dp.toPx() }
+    val maxScrollPx = with(density) { 18.dp.toPx() }
+
     val currentColumns by rememberUpdatedState(columns)
     val currentOnColumnsChanged by rememberUpdatedState(onColumnsChanged)
     val currentOnMediaClick by rememberUpdatedState(onMediaClick)
+    val currentSelectedHashes by rememberUpdatedState(selectedHashes)
+    val currentSelectionMode by rememberUpdatedState(selectionMode)
+    val currentOnSelectionChanged by rememberUpdatedState(onSelectionChanged)
+
+    var isDragSelecting by remember { mutableStateOf(false) }
+    var dragPointerOffset by remember { mutableStateOf<Offset?>(null) }
+    var dragAnchorIndex by remember { mutableStateOf(-1) }
+    var dragLastIndex by remember { mutableStateOf(-1) }
+    var dragShouldSelect by remember { mutableStateOf(true) }
+    var dragInitialSelection by remember { mutableStateOf<Set<String>>(emptySet()) }
 
     val entries = remember(mediaItems, groupByDate) {
         if (!groupByDate) {
@@ -109,6 +140,38 @@ fun PinchZoomMediaGrid(
         }
     }
 
+    // Smooth auto-scroll while glide-selecting near the top or bottom edge
+    LaunchedEffect(isDragSelecting, entries) {
+        while (isDragSelecting) {
+            val pos = dragPointerOffset
+            val viewportHeight = gridState.layoutInfo.viewportSize.height.toFloat()
+            if (pos != null && viewportHeight > 0f) {
+                val scrollDelta = when {
+                    pos.y < edgeZonePx -> {
+                        val intensity = ((edgeZonePx - pos.y) / edgeZonePx).coerceIn(0f, 1f)
+                        -maxScrollPx * (0.35f + intensity)
+                    }
+                    pos.y > viewportHeight - edgeZonePx -> {
+                        val intensity = ((pos.y - (viewportHeight - edgeZonePx)) / edgeZonePx).coerceIn(0f, 1f)
+                        maxScrollPx * (0.35f + intensity)
+                    }
+                    else -> 0f
+                }
+                if (scrollDelta != 0f) {
+                    gridState.scrollBy(scrollDelta)
+                    val hit = findMediaEntryIndexAt(gridState, entries, pos)
+                    if (hit != null && hit != dragLastIndex && dragAnchorIndex >= 0) {
+                        dragLastIndex = hit
+                        currentOnSelectionChanged?.invoke(
+                            computeRangeSelection(entries, dragInitialSelection, dragAnchorIndex, hit, dragShouldSelect)
+                        )
+                    }
+                }
+            }
+            delay(16L)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -120,7 +183,7 @@ fun PinchZoomMediaGrid(
                     do {
                         val event = awaitPointerEvent(pass = PointerEventPass.Initial)
                         val activePointers = event.changes.count { it.pressed }
-                        if (activePointers >= 2) {
+                        if (activePointers >= 2 && !isDragSelecting) {
                             isPinching = true
                             val zoomChange = event.calculateZoom()
                             if (zoomChange != 1f) {
@@ -142,6 +205,56 @@ fun PinchZoomMediaGrid(
                     } while (event.changes.any { it.pressed })
                 }
             }
+            .then(
+                if (onSelectionChanged != null) {
+                    Modifier.pointerInput(entries) {
+                        detectDragGesturesAfterLongPress(
+                            onDragStart = { startOffset ->
+                                val hitIndex = findMediaEntryIndexAt(gridState, entries, startOffset) ?: return@detectDragGesturesAfterLongPress
+                                val hitEntry = entries.getOrNull(hitIndex) as? GridEntry.MediaItem ?: return@detectDragGesturesAfterLongPress
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                val base = currentSelectedHashes
+                                val shouldSelect = hitEntry.media.fileHash !in base
+                                dragInitialSelection = base
+                                dragShouldSelect = shouldSelect
+                                dragAnchorIndex = hitIndex
+                                dragLastIndex = hitIndex
+                                dragPointerOffset = startOffset
+                                isDragSelecting = true
+                                currentOnSelectionChanged?.invoke(
+                                    computeRangeSelection(entries, base, hitIndex, hitIndex, shouldSelect)
+                                )
+                            },
+                            onDrag = { change, _ ->
+                                if (!isDragSelecting) return@detectDragGesturesAfterLongPress
+                                change.consume()
+                                dragPointerOffset = change.position
+                                val hitIndex = findMediaEntryIndexAt(gridState, entries, change.position)
+                                if (hitIndex != null && hitIndex != dragLastIndex && dragAnchorIndex >= 0) {
+                                    dragLastIndex = hitIndex
+                                    currentOnSelectionChanged?.invoke(
+                                        computeRangeSelection(entries, dragInitialSelection, dragAnchorIndex, hitIndex, dragShouldSelect)
+                                    )
+                                }
+                            },
+                            onDragEnd = {
+                                isDragSelecting = false
+                                dragPointerOffset = null
+                                dragAnchorIndex = -1
+                                dragLastIndex = -1
+                            },
+                            onDragCancel = {
+                                isDragSelecting = false
+                                dragPointerOffset = null
+                                dragAnchorIndex = -1
+                                dragLastIndex = -1
+                            }
+                        )
+                    }
+                } else {
+                    Modifier
+                }
+            )
             .testTag("pinch_zoom_media_grid")
     ) {
         if (mediaItems.isEmpty()) {
@@ -149,6 +262,7 @@ fun PinchZoomMediaGrid(
         } else {
             LazyVerticalGrid(
                 state = gridState,
+                userScrollEnabled = !isDragSelecting,
                 columns = GridCells.Fixed(columns.coerceIn(2, 6)),
                 contentPadding = PaddingValues(bottom = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -188,10 +302,24 @@ fun PinchZoomMediaGrid(
                             )
                         }
                         is GridEntry.MediaItem -> {
+                            val isSelected = entry.media.fileHash in currentSelectedHashes
                             MediaGridCell(
                                 media = entry.media,
                                 isHighlighted = entry.media.fileHash == highlightedFileHash,
-                                onClick = { currentOnMediaClick(entry.media) }
+                                selectionMode = currentSelectionMode,
+                                isSelected = isSelected,
+                                onClick = {
+                                    if (currentSelectionMode && currentOnSelectionChanged != null) {
+                                        val next = if (isSelected) {
+                                            currentSelectedHashes - entry.media.fileHash
+                                        } else {
+                                            currentSelectedHashes + entry.media.fileHash
+                                        }
+                                        currentOnSelectionChanged?.invoke(next)
+                                    } else {
+                                        currentOnMediaClick(entry.media)
+                                    }
+                                }
                             )
                         }
                     }
@@ -199,6 +327,38 @@ fun PinchZoomMediaGrid(
             }
         }
     }
+}
+
+private fun findMediaEntryIndexAt(
+    gridState: LazyGridState,
+    entries: List<GridEntry>,
+    position: Offset
+): Int? {
+    val px = position.x.toInt()
+    val py = position.y.toInt()
+    val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+        px in info.offset.x until (info.offset.x + info.size.width) &&
+            py in info.offset.y until (info.offset.y + info.size.height)
+    } ?: return null
+    val idx = item.index
+    return if (idx in entries.indices && entries[idx] is GridEntry.MediaItem) idx else null
+}
+
+private fun computeRangeSelection(
+    entries: List<GridEntry>,
+    baseSelection: Set<String>,
+    anchorIndex: Int,
+    currentIndex: Int,
+    shouldSelect: Boolean
+): Set<String> {
+    val start = minOf(anchorIndex, currentIndex).coerceIn(0, entries.lastIndex)
+    val end = maxOf(anchorIndex, currentIndex).coerceIn(0, entries.lastIndex)
+    val result = baseSelection.toMutableSet()
+    for (i in start..end) {
+        val entry = entries[i] as? GridEntry.MediaItem ?: continue
+        if (shouldSelect) result.add(entry.media.fileHash) else result.remove(entry.media.fileHash)
+    }
+    return result
 }
 
 private fun buildDateGroupedEntries(items: List<MediaFileEntity>): List<GridEntry> {
@@ -232,16 +392,19 @@ private fun buildDateGroupedEntries(items: List<MediaFileEntity>): List<GridEntr
 private fun MediaGridCell(
     media: MediaFileEntity,
     isHighlighted: Boolean,
+    selectionMode: Boolean,
+    isSelected: Boolean,
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
     val isVideo = media.mimeType.startsWith("video/", ignoreCase = true)
-    val imageRequest = remember(media.fileHash, media.filePath) {
+    val cacheKey = media.fileHash
+    val imageRequest = remember(cacheKey, media.filePath) {
         ImageRequest.Builder(context)
             .data(File(media.filePath))
             .size(THUMBNAIL_SIZE_PX, THUMBNAIL_SIZE_PX)
-            .memoryCacheKey(media.fileHash)
-            .diskCacheKey(media.fileHash)
+            .memoryCacheKey(cacheKey)
+            .diskCacheKey(cacheKey)
             .precision(Precision.INEXACT)
             .build()
     }
@@ -251,7 +414,7 @@ private fun MediaGridCell(
             .aspectRatio(1f)
             .background(MaterialTheme.colorScheme.surfaceVariant)
             .then(
-                if (isHighlighted) {
+                if (isHighlighted && !selectionMode) {
                     Modifier.border(3.dp, MaterialTheme.colorScheme.primary)
                 } else {
                     Modifier
@@ -260,12 +423,56 @@ private fun MediaGridCell(
             .clickable(onClick = onClick)
             .testTag("media_cell_${media.fileHash}")
     ) {
-        AsyncImage(
-            model = imageRequest,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .then(
+                    if (isSelected) {
+                        Modifier
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                    } else {
+                        Modifier
+                    }
+                )
+        ) {
+            AsyncImage(
+                model = imageRequest,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+
+        // Selection badge overlay
+        if (selectionMode) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (isSelected) MaterialTheme.colorScheme.primary
+                        else Color.Black.copy(alpha = 0.35f)
+                    )
+                    .border(
+                        width = 1.5.dp,
+                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.9f),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "Selected",
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
+            }
+        }
 
         if (isVideo) {
             Box(

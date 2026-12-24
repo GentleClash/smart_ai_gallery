@@ -27,6 +27,8 @@ object IndexStatusBitmask {
 @Entity(
     tableName = "media_files",
     indices = [
+        Index(value = ["content_hash"]),
+        Index(value = ["file_path"]),
         Index(value = ["folder_name"]),
         Index(value = ["date_modified"]),
         Index(value = ["is_private", "is_trashed"])
@@ -35,7 +37,10 @@ object IndexStatusBitmask {
 data class MediaFileEntity(
     @PrimaryKey
     @ColumnInfo(name = "file_hash")
-    val fileHash: String,                        // xxHash64 16-char hex string
+    val fileHash: String,                        // Unique row key (xxHash64 for original, path-salted xxHash64 for duplicates)
+
+    @ColumnInfo(name = "content_hash", defaultValue = "")
+    val contentHash: String = fileHash,          // Canonical xxHash64 content hash shared across moves, renames & copies
 
     @ColumnInfo(name = "media_store_id")
     val mediaStoreId: Long? = null,              // Nullable (null when inside Private Vault)

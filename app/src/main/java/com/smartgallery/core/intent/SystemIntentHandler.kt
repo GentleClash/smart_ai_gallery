@@ -88,6 +88,39 @@ object SystemIntentHandler {
     }
 
     /**
+     * Multi-select share via ACTION_SEND_MULTIPLE.
+     */
+    fun shareMultipleMedia(context: Context, items: List<MediaFileEntity>) {
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            shareMedia(context, items.first())
+            return
+        }
+        val uris = ArrayList<Uri>(items.size)
+        var hasImage = false
+        var hasVideo = false
+        for (item in items) {
+            val uri = resolveShareableUri(context, item) ?: continue
+            uris.add(uri)
+            if (item.mimeType.startsWith("video/", ignoreCase = true)) hasVideo = true else hasImage = true
+        }
+        if (uris.isEmpty()) return
+        val shareType = when {
+            hasImage && hasVideo -> "*/*"
+            hasVideo -> "video/*"
+            else -> "image/*"
+        }
+        val shareIntent = Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = shareType
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Share ${uris.size} items"))
+        }
+    }
+
+    /**
      * FR-1.6 Outbound: Launch external editor via ACTION_EDIT.
      */
     fun editMedia(context: Context, media: MediaFileEntity) {

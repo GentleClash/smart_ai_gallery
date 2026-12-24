@@ -6,10 +6,13 @@ import android.media.MediaScannerConnection
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
+import androidx.room.withTransaction
 import com.smartgallery.core.hash.XxHash64
 import com.smartgallery.core.intent.SystemIntentHandler
 import com.smartgallery.core.media.MotionPhotoHelper
 import com.smartgallery.core.storage.TrashManager
+import com.smartgallery.core.storage.TrashOperationResult
+import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.dao.GalleryDao
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
@@ -17,35 +20,92 @@ import com.smartgallery.data.local.entity.IndexStatusBitmask
 import com.smartgallery.data.local.entity.MediaFileEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 class GalleryRepository(
     private val context: Context,
-    private val dao: GalleryDao,
+    private val database: SmartGalleryDatabase,
+    private val dao: GalleryDao = database.galleryDao(),
     private val trashManager: TrashManager = TrashManager(context, dao)
 ) {
 
-    val timelineMedia: Flow<List<MediaFileEntity>> = dao.observeTimelineMedia()
+    private companion object {
+        const val DB_PAGE_SIZE = 400
+    }
+
+    private val mediaTableInvalidation: Flow<Set<String>> =
+        database.invalidationTracker.createFlow("media_files", emitInitialState = true).conflate()
+
+    private val mediaAndTagsInvalidation: Flow<Set<String>> =
+        database.invalidationTracker.createFlow("media_files", "media_tags", emitInitialState = true).conflate()
+
+    val timelineMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
+        dao.getTimelineMediaPage(limit, offset)
+    }
+
     val folders: Flow<List<FolderSummary>> = dao.observeFolders()
-    val favoriteMedia: Flow<List<MediaFileEntity>> = dao.observeFavoriteMedia()
-    val trashedMedia: Flow<List<MediaFileEntity>> = dao.observeTrashedMedia()
-    val allTrashedMedia: Flow<List<MediaFileEntity>> = dao.observeAllTrashedMedia()
-    val vaultMedia: Flow<List<MediaFileEntity>> = dao.observeVaultMedia()
+
+    val favoriteMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
+        dao.getFavoriteMediaPage(limit, offset)
+    }
+
+    val trashedMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
+        dao.getTrashedMediaPage(limit, offset)
+    }
+
+    val allTrashedMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
+        dao.getAllTrashedMediaPage(limit, offset)
+    }
+
+    val vaultMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
+        dao.getVaultMediaPage(limit, offset)
+    }
 
     fun observeFolderMedia(folderName: String): Flow<List<MediaFileEntity>> =
-        dao.observeFolderMedia(folderName)
-
-    fun observeMediaByDomain(is2dIllustration: Int): Flow<List<MediaFileEntity>> =
-        dao.observeMediaByDomain(is2dIllustration)
+        observeChunked(mediaTableInvalidation) { limit, offset ->
+            dao.getFolderMediaPage(folderName, limit, offset)
+        }
 
     fun searchPublicMedia(query: String): Flow<List<MediaFileEntity>> =
-        dao.searchPublicMedia(query)
+        observeChunked(mediaAndTagsInvalidation) { limit, offset ->
+            dao.searchPublicMediaPage(query, limit, offset)
+        }
+
+    /**
+     * Reads all rows in small 400-row CursorWindow-safe chunks inside a single read transaction,
+     * triggered whenever Room invalidates the observed tables.
+     */
+    private fun observeChunked(
+        invalidationFlow: Flow<Set<String>>,
+        loadPage: suspend (limit: Int, offset: Int) -> List<MediaFileEntity>
+    ): Flow<List<MediaFileEntity>> = invalidationFlow
+        .map {
+            database.withTransaction {
+                val all = ArrayList<MediaFileEntity>(DB_PAGE_SIZE)
+                var offset = 0
+                while (true) {
+                    val page = loadPage(DB_PAGE_SIZE, offset)
+                    if (page.isEmpty()) break
+                    all.addAll(page)
+                    if (page.size < DB_PAGE_SIZE) break
+                    offset += DB_PAGE_SIZE
+                }
+                all
+            }
+        }
+        .flowOn(Dispatchers.IO)
 
     /**
      * Scans MediaStore Images & Videos, computes Fast xxHash64 (First 64KB + Middle 64KB + Size),
-     * and upserts into Room while preserving any existing AI embeddings/clusters (Section 3.1).
+     * and upserts into Room:
+     * - Existing path -> updates metadata only.
+     * - Moved/renamed file (old path gone, same contentHash) -> updates path in place (0 AI re-index).
+     * - True duplicate copy (original path still exists on disk) -> inserts unique row so both show up!
      */
     suspend fun scanAndSyncMediaStore(): Int = withContext(Dispatchers.IO) {
         var newFilesCount = 0
@@ -96,28 +156,71 @@ class GalleryRepository(
                         val dateModified = cursor.getLong(dateCol) * 1000L
                         val fileSize = cursor.getLong(sizeCol)
 
-                        val fastHash = XxHash64.computeFastFileHash(file)
+                        val existingByPath = dao.getMediaByPath(filePath)
+                        if (existingByPath != null) {
+                            if (existingByPath.dateModified != dateModified ||
+                                existingByPath.mediaStoreId != mediaStoreId ||
+                                existingByPath.folderName != folderName
+                            ) {
+                                dao.updateMovedFileMetadataOnly(
+                                    fileHash = existingByPath.fileHash,
+                                    filePath = filePath,
+                                    folderName = folderName,
+                                    mediaStoreId = mediaStoreId,
+                                    dateModified = dateModified,
+                                    isPrivate = existingByPath.isPrivate
+                                )
+                            }
+                            continue
+                        }
+
+                        val contentHash = XxHash64.computeFastFileHash(file)
                         val exifOrientation = readExifOrientationSafe(file)
                         val isMotion = !mimeType.startsWith("video/") && MotionPhotoHelper.isMotionPhoto(file)
 
-                        val entity = MediaFileEntity(
-                            fileHash = fastHash,
-                            mediaStoreId = mediaStoreId,
-                            filePath = filePath,
-                            folderName = folderName,
-                            mimeType = mimeType,
-                            width = width,
-                            height = height,
-                            exifOrientation = exifOrientation,
-                            dateModified = dateModified,
-                            isPrivate = 0,
-                            isTrashed = 0,
-                            fileSize = fileSize,
-                            isMotionPhoto = if (isMotion) 1 else 0
-                        )
+                        val matchesByContent = dao.getMediaByContentHash(contentHash)
+                        val movedOriginal = matchesByContent.firstOrNull { candidate ->
+                            candidate.isPrivate == 0 &&
+                                candidate.isTrashed == 0 &&
+                                !File(candidate.filePath).exists()
+                        }
 
-                        if (dao.upsertMediaPreservingAiIndex(entity)) {
-                            newFilesCount++
+                        if (movedOriginal != null) {
+                            // Moved or renamed file -> update path in place, keeping AI index & tags!
+                            dao.updateMovedFileMetadataOnly(
+                                fileHash = movedOriginal.fileHash,
+                                filePath = filePath,
+                                folderName = folderName,
+                                mediaStoreId = mediaStoreId,
+                                dateModified = dateModified,
+                                isPrivate = movedOriginal.isPrivate
+                            )
+                        } else {
+                            // New file or genuine duplicate copy whose original still exists on disk
+                            val rowKey = if (matchesByContent.any { it.fileHash == contentHash }) {
+                                deriveCopyRowKey(contentHash, filePath)
+                            } else {
+                                contentHash
+                            }
+                            val entity = MediaFileEntity(
+                                fileHash = rowKey,
+                                contentHash = contentHash,
+                                mediaStoreId = mediaStoreId,
+                                filePath = filePath,
+                                folderName = folderName,
+                                mimeType = mimeType,
+                                width = width,
+                                height = height,
+                                exifOrientation = exifOrientation,
+                                dateModified = dateModified,
+                                isPrivate = 0,
+                                isTrashed = 0,
+                                fileSize = fileSize,
+                                isMotionPhoto = if (isMotion) 1 else 0
+                            )
+                            if (dao.insertMediaIgnore(entity) != -1L) {
+                                newFilesCount++
+                            }
                         }
                     }
                 }
@@ -136,6 +239,12 @@ class GalleryRepository(
         dao.setFavorite(fileHash, next)
     }
 
+    suspend fun setFavoritesBatch(fileHashes: List<String>, isFavorite: Boolean) =
+        withContext(Dispatchers.IO) {
+            if (fileHashes.isEmpty()) return@withContext
+            dao.setFavoritesBatch(fileHashes, if (isFavorite) 1 else 0)
+        }
+
     suspend fun moveFileToFolder(fileHash: String, targetFolderName: String): Boolean =
         withContext(Dispatchers.IO) {
             val media = dao.getMediaByHash(fileHash) ?: return@withContext false
@@ -145,9 +254,14 @@ class GalleryRepository(
                     ?: Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
                 val targetDir = File(parentRoot, targetFolderName).apply { mkdirs() }
                 val destFile = File(targetDir, srcFile.name)
-                val moved = srcFile.renameTo(destFile) || runCatching {
-                    srcFile.copyTo(destFile, overwrite = true)
-                    srcFile.delete()
+                if (destFile.absolutePath == srcFile.absolutePath) return@withContext true
+                val moved = runCatching {
+                    srcFile.renameTo(destFile) || run {
+                        srcFile.copyTo(destFile, overwrite = true)
+                        val deleted = srcFile.delete()
+                        if (!deleted) destFile.delete()
+                        deleted
+                    }
                 }.getOrDefault(false)
                 if (!moved) return@withContext false
 
@@ -164,7 +278,6 @@ class GalleryRepository(
                 "/storage/emulated/0/Pictures/$targetFolderName/${srcFile.name}"
             }
 
-            // Hash remains identical; update file_path & folder_name without re-indexing!
             dao.updateMovedFileMetadataOnly(
                 fileHash = media.fileHash,
                 filePath = destPath,
@@ -174,6 +287,17 @@ class GalleryRepository(
                 isPrivate = media.isPrivate
             )
             true
+        }
+
+    suspend fun moveFilesToFolderBatch(fileHashes: List<String>, targetFolderName: String): Int =
+        withContext(Dispatchers.IO) {
+            var movedCount = 0
+            for (hash in fileHashes) {
+                if (moveFileToFolder(hash, targetFolderName)) {
+                    movedCount++
+                }
+            }
+            movedCount
         }
 
     suspend fun renameFile(fileHash: String, newFileName: String): Boolean =
@@ -210,7 +334,6 @@ class GalleryRepository(
                 "${srcFile.parent ?: "/storage/emulated/0/DCIM/Camera"}/$finalName"
             }
 
-            // Same xxHash64 -> Zero AI re-index required
             dao.updateMovedFileMetadataOnly(
                 fileHash = media.fileHash,
                 filePath = destPath,
@@ -222,6 +345,11 @@ class GalleryRepository(
             true
         }
 
+    /**
+     * Copies/duplicates a file and inserts a UNIQUE row keyed by path-salted xxHash64
+     * while preserving canonical [MediaFileEntity.contentHash] so the new copy shows up
+     * immediately inside the app AND remains distinct from the original!
+     */
     suspend fun copyOrDuplicateFile(
         fileHash: String,
         targetFolderName: String? = null
@@ -232,7 +360,7 @@ class GalleryRepository(
         val copyTimestamp = System.currentTimeMillis()
         val baseName = srcFile.nameWithoutExtension
         val ext = srcFile.extension.ifEmpty { "jpg" }
-        val newFileName = "${baseName}_copy_${copyTimestamp % 10000}.$ext"
+        val newFileName = "${baseName}_copy_${copyTimestamp % 100000}.$ext"
 
         val (newPath, contentHash) = if (srcFile.exists()) {
             val targetDir = if (targetFolderName != null) {
@@ -255,37 +383,35 @@ class GalleryRepository(
                     null
                 )
             }
-            // Compute the canonical xxHash64 of the copied file for hash-persistent identity
             destFile.absolutePath to XxHash64.computeFastFileHash(destFile)
         } else {
-            val virtualPath = "/storage/emulated/0/Pictures/$folder/$newFileName"
-            val sampleHash = XxHash64.formatHex(
-                XxHash64.hashBytes("$fileHash:$virtualPath:$copyTimestamp".encodeToByteArray())
-            )
-            virtualPath to sampleHash
+            return@withContext null
         }
 
+        // Always derive a unique path-salted row key so the copy doesn't collide with the original PK
+        val copyRowKey = deriveCopyRowKey(contentHash, newPath)
+
         val duplicateEntity = media.copy(
-            fileHash = contentHash,
+            fileHash = copyRowKey,
+            contentHash = contentHash,
             mediaStoreId = null,
             filePath = newPath,
             folderName = folder,
-            dateModified = copyTimestamp
+            dateModified = copyTimestamp,
+            isFavorite = 0
         )
         val inserted = dao.insertMediaIgnore(duplicateEntity)
         if (inserted != -1L) {
             val existingTags = dao.getTagsForFile(fileHash)
             if (existingTags.isNotEmpty()) {
-                dao.insertTags(existingTags.map { it.copy(fileHash = contentHash) })
+                dao.insertTags(existingTags.map { it.copy(fileHash = copyRowKey) })
             }
+            copyRowKey
+        } else {
+            null
         }
-        contentHash
     }
 
-    /**
-     * FR-1.3 & Section 7.3: Non-destructive EXIF Inspector.
-     * Reads EXIF headers and Motion Photo markers without rewriting file bytes.
-     */
     suspend fun inspectExifMetadata(fileHash: String): ExifMetadata? =
         withContext(Dispatchers.IO) {
             val media = dao.getMediaByHash(fileHash) ?: return@withContext null
@@ -347,7 +473,7 @@ class GalleryRepository(
             }
 
             ExifMetadata(
-                fileHash = media.fileHash,
+                fileHash = media.contentHash.ifEmpty { media.fileHash },
                 fileName = file.name,
                 filePath = media.filePath,
                 folderName = media.folderName,
@@ -382,14 +508,9 @@ class GalleryRepository(
     suspend fun deletePermanently(fileHashes: List<String>) = trashManager.deletePermanently(fileHashes)
 
     // =========================================================================
-    // FR-1.5: Biometric Private Vault (.nomedia Isolation, Zero Re-Indexing)
+    // FR-1.5: Biometric Private Vault (.nomedia Isolation)
     // =========================================================================
 
-    /**
-     * Resolves `/storage/emulated/0/Android/media/<pkg>/vault/.nomedia/`
-     * and guarantees the `.nomedia` sentinel file exists so system & OEM media indexers
-     * ignore vaulted files.
-     */
     @Suppress("DEPRECATION")
     fun getOrCreateVaultDirectory(): File {
         val baseDir = context.externalMediaDirs.firstOrNull() ?: context.filesDir
@@ -404,15 +525,10 @@ class GalleryRepository(
         return vaultDir
     }
 
-    /**
-     * Relocates files to `/storage/emulated/0/Android/media/<pkg>/vault/.nomedia/<file_hash>.<ext>`,
-     * deletes the public MediaStore row so system & OEM indexers cannot index them, and flips
-     * `is_private = 1` in SQLite. Zero re-indexing required; all face/CLIP/WD14 tags stay intact.
-     */
-    suspend fun moveMediaToVault(fileHashes: List<String>): com.smartgallery.core.storage.TrashOperationResult =
+    suspend fun moveMediaToVault(fileHashes: List<String>): TrashOperationResult =
         withContext(Dispatchers.IO) {
             if (!SystemIntentHandler.hasAllFilesAccess()) {
-                return@withContext com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
+                return@withContext TrashOperationResult.PermissionRequired
             }
             val vaultDir = getOrCreateVaultDirectory()
             var affected = 0
@@ -445,7 +561,6 @@ class GalleryRepository(
                     File(vaultDir, vaultFileName).absolutePath
                 }
 
-                // Remove public MediaStore entry using the proper image/video collection URI
                 var removed = false
                 media.mediaStoreId?.let { id ->
                     runCatching {
@@ -456,7 +571,7 @@ class GalleryRepository(
                         removed = context.contentResolver.delete(uri, null, null) > 0
                     }
                 }
-                if (!removed && srcFile.exists().not()) {
+                if (!removed && !srcFile.exists()) {
                     MediaScannerConnection.scanFile(
                         context,
                         arrayOf(srcFile.absolutePath),
@@ -470,20 +585,16 @@ class GalleryRepository(
             }
 
             when {
-                affected > 0 -> com.smartgallery.core.storage.TrashOperationResult.Success(affected)
-                permissionDenied -> com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
-                else -> com.smartgallery.core.storage.TrashOperationResult.Failed("Couldn't move item to Vault.")
+                affected > 0 -> TrashOperationResult.Success(affected)
+                permissionDenied -> TrashOperationResult.PermissionRequired
+                else -> TrashOperationResult.Failed("Couldn't move item to Vault.")
             }
         }
 
-    /**
-     * Restores files from the `.nomedia` Vault back to their original public folder
-     * and notifies MediaScannerConnection while keeping all embeddings intact.
-     */
-    suspend fun restoreMediaFromVault(fileHashes: List<String>): com.smartgallery.core.storage.TrashOperationResult =
+    suspend fun restoreMediaFromVault(fileHashes: List<String>): TrashOperationResult =
         withContext(Dispatchers.IO) {
             if (!SystemIntentHandler.hasAllFilesAccess()) {
-                return@withContext com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
+                return@withContext TrashOperationResult.PermissionRequired
             }
             var affected = 0
             var permissionDenied = false
@@ -532,15 +643,15 @@ class GalleryRepository(
             }
 
             when {
-                affected > 0 -> com.smartgallery.core.storage.TrashOperationResult.Success(affected)
-                permissionDenied -> com.smartgallery.core.storage.TrashOperationResult.PermissionRequired
-                else -> com.smartgallery.core.storage.TrashOperationResult.Failed("Couldn't restore item from Vault.")
+                affected > 0 -> TrashOperationResult.Success(affected)
+                permissionDenied -> TrashOperationResult.PermissionRequired
+                else -> TrashOperationResult.Failed("Couldn't restore item from Vault.")
             }
         }
 
-    // =========================================================================
-    // Helper Functions
-    // =========================================================================
+    private fun deriveCopyRowKey(contentHash: String, filePath: String): String {
+        return XxHash64.formatHex(XxHash64.hashBytes("$contentHash:$filePath".encodeToByteArray()))
+    }
 
     private fun readExifOrientationSafe(file: File): Int {
         return runCatching {

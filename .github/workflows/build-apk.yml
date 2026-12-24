@@ -35,19 +35,12 @@ jobs:
         with:
           gradle-version: '9.3.1'
 
-      - name: Build Optimized Release APKs (R8 + ABI split)
+      - name: Build Optimized arm64-v8a Release APK
         run: gradle assembleRelease --no-daemon --no-scan
 
-      - name: Upload arm64-v8a APK (recommended for modern phones)
+      - name: Upload arm64-v8a Release APK
         uses: actions/upload-artifact@v4
         with:
           name: smart-ai-gallery-arm64-apk
-          path: app/build/outputs/apk/release/app-arm64-v8a-release.apk
-          retention-days: 30
-
-      - name: Upload armeabi-v7a APK (32-bit fallback)
-        uses: actions/upload-artifact@v4
-        with:
-          name: smart-ai-gallery-armv7-apk
-          path: app/build/outputs/apk/release/app-armeabi-v7a-release.apk
+          path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30

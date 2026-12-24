@@ -60,6 +60,7 @@ data class GalleryUiState(
     val activeViewerSource: ViewerSource? = null,
     val activeViewerList: List<MediaFileEntity> = emptyList(),
     val activeExifMetadata: ExifMetadata? = null,
+    val selectedHashes: Set<String> = emptySet(),
     val isVaultUnlocked: Boolean = false,
     val isCustomPinConfigured: Boolean = false,
     val vaultPinError: String? = null,
@@ -152,6 +153,7 @@ class GalleryViewModel(
                 librarySection = if (tab == GalleryTab.LIBRARY) LibrarySection.HOME else it.librarySection,
                 selectedFolder = if (tab != GalleryTab.FOLDERS) null else it.selectedFolder,
                 highlightedFileHash = null,
+                selectedHashes = emptySet(),
                 isSearchActive = if (tab != GalleryTab.TIMELINE) false else it.isSearchActive
             )
         }
@@ -162,7 +164,8 @@ class GalleryViewModel(
             it.copy(
                 activeTab = GalleryTab.LIBRARY,
                 librarySection = section,
-                highlightedFileHash = null
+                highlightedFileHash = null,
+                selectedHashes = emptySet()
             )
         }
         if (section == LibrarySection.STORAGE) {
@@ -201,8 +204,182 @@ class GalleryViewModel(
             it.copy(
                 activeTab = GalleryTab.FOLDERS,
                 selectedFolder = folderName,
-                highlightedFileHash = null
+                highlightedFileHash = null,
+                selectedHashes = emptySet()
             )
+        }
+    }
+
+    fun setSelectedHashes(hashes: Set<String>) {
+        _uiState.update { it.copy(selectedHashes = hashes) }
+    }
+
+    fun clearSelection() {
+        _uiState.update { it.copy(selectedHashes = emptySet()) }
+    }
+
+    fun selectAll(items: List<MediaFileEntity>) {
+        _uiState.update { it.copy(selectedHashes = items.map { item -> item.fileHash }.toSet()) }
+    }
+
+    fun favoriteSelected(isFavorite: Boolean) {
+        val hashes = _uiState.value.selectedHashes.toList()
+        if (hashes.isEmpty()) return
+        viewModelScope.launch {
+            repository.setFavoritesBatch(hashes, isFavorite)
+            _uiState.update {
+                it.copy(
+                    selectedHashes = emptySet(),
+                    statusBannerMessage = if (isFavorite) {
+                        "Added ${hashes.size} to Favorites"
+                    } else {
+                        "Removed ${hashes.size} from Favorites"
+                    }
+                )
+            }
+        }
+    }
+
+    fun moveSelectedToFolder(targetFolderName: String) {
+        val cleanFolder = targetFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+        val hashes = _uiState.value.selectedHashes.toList()
+        if (cleanFolder.isEmpty() || hashes.isEmpty()) return
+        viewModelScope.launch {
+            val moved = repository.moveFilesToFolderBatch(hashes, cleanFolder)
+            _uiState.update {
+                it.copy(
+                    selectedHashes = emptySet(),
+                    permissionPromptRequested = moved == 0,
+                    statusBannerMessage = if (moved > 0) {
+                        "Moved $moved item${if (moved == 1) "" else "s"} to $cleanFolder"
+                    } else {
+                        "Couldn't move selected items. Check storage access."
+                    }
+                )
+            }
+        }
+    }
+
+    fun moveSelectedToVault() {
+        val hashes = _uiState.value.selectedHashes.toList()
+        if (hashes.isEmpty()) return
+        viewModelScope.launch {
+            when (val result = repository.moveMediaToVault(hashes)) {
+                is TrashOperationResult.Success -> _uiState.update {
+                    it.copy(
+                        selectedHashes = emptySet(),
+                        statusBannerMessage = "Moved ${result.affectedCount} to Private Vault"
+                    )
+                }
+                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Allow storage access to move files to Private Vault."
+                    )
+                }
+                is TrashOperationResult.Failed -> _uiState.update {
+                    it.copy(statusBannerMessage = result.reason)
+                }
+            }
+        }
+    }
+
+    fun restoreSelectedFromVault() {
+        val hashes = _uiState.value.selectedHashes.toList()
+        if (hashes.isEmpty()) return
+        viewModelScope.launch {
+            when (val result = repository.restoreMediaFromVault(hashes)) {
+                is TrashOperationResult.Success -> _uiState.update {
+                    it.copy(
+                        selectedHashes = emptySet(),
+                        statusBannerMessage = "Removed ${result.affectedCount} from Private Vault"
+                    )
+                }
+                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Allow storage access to restore files from Vault."
+                    )
+                }
+                is TrashOperationResult.Failed -> _uiState.update {
+                    it.copy(statusBannerMessage = result.reason)
+                }
+            }
+        }
+    }
+
+    fun moveSelectedToTrash() {
+        val hashes = _uiState.value.selectedHashes.toList()
+        if (hashes.isEmpty()) return
+        viewModelScope.launch {
+            when (val result = repository.moveToTrash(hashes)) {
+                is TrashOperationResult.Success -> _uiState.update {
+                    it.copy(
+                        selectedHashes = emptySet(),
+                        statusBannerMessage = "Moved ${result.affectedCount} to Trash"
+                    )
+                }
+                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Allow storage access to delete files."
+                    )
+                }
+                is TrashOperationResult.Failed -> _uiState.update {
+                    it.copy(statusBannerMessage = result.reason)
+                }
+            }
+        }
+    }
+
+    fun restoreSelectedFromTrash() {
+        val hashes = _uiState.value.selectedHashes.toList()
+        if (hashes.isEmpty()) return
+        viewModelScope.launch {
+            when (val result = repository.restoreFromTrash(hashes)) {
+                is TrashOperationResult.Success -> _uiState.update {
+                    it.copy(
+                        selectedHashes = emptySet(),
+                        statusBannerMessage = "Restored ${result.affectedCount} from Trash"
+                    )
+                }
+                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Allow storage access to restore files."
+                    )
+                }
+                is TrashOperationResult.Failed -> _uiState.update {
+                    it.copy(statusBannerMessage = result.reason)
+                }
+            }
+        }
+    }
+
+    fun purgeSelectedFromTrash() {
+        val hashes = _uiState.value.selectedHashes.toList()
+        if (hashes.isEmpty()) return
+        viewModelScope.launch {
+            when (val result = repository.deletePermanently(hashes)) {
+                is TrashOperationResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            selectedHashes = emptySet(),
+                            statusBannerMessage = "Deleted ${result.affectedCount} permanently"
+                        )
+                    }
+                    refreshStorageProfile()
+                }
+                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Allow storage access to permanently delete files."
+                    )
+                }
+                is TrashOperationResult.Failed -> _uiState.update {
+                    it.copy(statusBannerMessage = result.reason)
+                }
+            }
         }
     }
 
@@ -525,6 +702,7 @@ class GalleryViewModel(
                 state.activeViewerSource == ViewerSource.VAULT
             state.copy(
                 isVaultUnlocked = false,
+                selectedHashes = if (state.librarySection == LibrarySection.VAULT) emptySet() else state.selectedHashes,
                 activeViewerMedia = if (viewingPrivate) null else state.activeViewerMedia,
                 activeViewerSource = if (viewingPrivate) null else state.activeViewerSource,
                 activeViewerList = if (viewingPrivate) emptyList() else state.activeViewerList

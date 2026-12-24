@@ -22,10 +22,12 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -35,24 +37,31 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Folder
@@ -70,6 +79,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -89,7 +99,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -140,7 +152,7 @@ class MainActivity : FragmentActivity() {
 
         val database = SmartGalleryDatabase.getInstance(applicationContext)
         val trashManager = TrashManager(applicationContext, database.galleryDao())
-        val repository = GalleryRepository(applicationContext, database.galleryDao(), trashManager)
+        val repository = GalleryRepository(applicationContext, database, database.galleryDao(), trashManager)
         val vaultAuthManager = VaultAuthManager(applicationContext)
         val appPreferences = AppPreferences(applicationContext)
         val storageProfiler = StorageProfiler(applicationContext, trashManager)
@@ -186,15 +198,21 @@ fun SmartGalleryApp(
     val trashedMedia by viewModel.trashedMedia.collectAsStateWithLifecycle()
 
     // Hoisted grid states so closing the viewer NEVER resets scroll position
+    val scope = rememberCoroutineScope()
     val timelineGridState = rememberLazyGridState()
+    val albumsGridState = rememberLazyGridState()
     val folderGridState = rememberLazyGridState()
     val favoritesGridState = rememberLazyGridState()
     val vaultGridState = rememberLazyGridState()
+    val trashGridState = rememberLazyGridState()
 
     var showExternalViewer by remember(launchMode) {
         mutableStateOf(launchMode is LaunchIntentMode.ExternalViewMode)
     }
     var showTopMenu by remember { mutableStateOf(false) }
+    var showBatchMoveSheet by remember { mutableStateOf(false) }
+    var batchMoveFolderInput by remember { mutableStateOf("") }
+    var confirmBatchDeleteTrash by remember { mutableStateOf(false) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var launchPermissionCheckDone by remember { mutableStateOf(false) }
     var hasAllFiles by remember { mutableStateOf(SystemIntentHandler.hasAllFilesAccess()) }
@@ -277,7 +295,6 @@ fun SmartGalleryApp(
         permissionLauncher.launch(perms)
     }
 
-    // Launch-time / on-demand storage permission onboarding dialog
     if (uiState.permissionPromptRequested && (!hasAllFiles || !hasManageMedia)) {
         StoragePermissionsDialog(
             hasAllFiles = hasAllFiles,
@@ -309,11 +326,27 @@ fun SmartGalleryApp(
 
     val inLibrarySubScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection != LibrarySection.HOME
     val inFolderDetail = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder != null
+    val inTrash = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH
+    val inVault = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT
+    val selectionMode = uiState.selectedHashes.isNotEmpty()
+
+    val currentSelectableList: List<MediaFileEntity> = when {
+        uiState.activeTab == GalleryTab.TIMELINE -> timelineMedia
+        inFolderDetail -> activeFolderMedia
+        uiState.activeTab == GalleryTab.FAVORITES -> favoriteMedia
+        inVault -> vaultMedia
+        inTrash -> trashedMedia
+        else -> emptyList()
+    }
+
+    if (selectionMode && uiState.activeViewerMedia == null) {
+        BackHandler { viewModel.clearSelection() }
+    }
 
     val topTitle = when {
         inFolderDetail -> uiState.selectedFolder.orEmpty()
-        uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT -> "Private Vault"
-        uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH -> "Trash"
+        inVault -> "Private Vault"
+        inTrash -> "Trash"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.STORAGE -> "Storage & cache"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.SETTINGS -> "Settings"
         uiState.activeTab == GalleryTab.TIMELINE -> "Photos"
@@ -322,11 +355,38 @@ fun SmartGalleryApp(
         else -> "Library"
     }
 
-    // Keep Scaffold & grids MOUNTED at all times; layer DeepZoomMediaViewer on top so Back never loses scroll!
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             topBar = {
-                if (uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive) {
+                if (selectionMode) {
+                    TopAppBar(
+                        title = {
+                            Text(
+                                text = "${uiState.selectedHashes.size} selected",
+                                style = MaterialTheme.typography.titleMedium
+                            )
+                        },
+                        navigationIcon = {
+                            IconButton(onClick = { viewModel.clearSelection() }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear selection")
+                            }
+                        },
+                        actions = {
+                            IconButton(onClick = {
+                                if (uiState.selectedHashes.size == currentSelectableList.size && currentSelectableList.isNotEmpty()) {
+                                    viewModel.clearSelection()
+                                } else {
+                                    viewModel.selectAll(currentSelectableList)
+                                }
+                            }) {
+                                Icon(Icons.Default.SelectAll, contentDescription = "Select all")
+                            }
+                        },
+                        colors = TopAppBarDefaults.topAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface
+                        )
+                    )
+                } else if (uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive) {
                     TopAppBar(
                         title = {
                             OutlinedTextField(
@@ -436,7 +496,36 @@ fun SmartGalleryApp(
                 }
             },
             bottomBar = {
-                if (!inLibrarySubScreen) {
+                if (selectionMode) {
+                    val selectedItems = remember(currentSelectableList, uiState.selectedHashes) {
+                        currentSelectableList.filter { it.fileHash in uiState.selectedHashes }
+                    }
+                    SelectionActionBar(
+                        inTrash = inTrash,
+                        inVault = inVault,
+                        allFavorited = selectedItems.isNotEmpty() && selectedItems.all { it.isFavorite == 1 },
+                        onShare = {
+                            SystemIntentHandler.shareMultipleMedia(context, selectedItems)
+                        },
+                        onToggleFavorite = {
+                            val targetFav = !(selectedItems.isNotEmpty() && selectedItems.all { it.isFavorite == 1 })
+                            viewModel.favoriteSelected(targetFav)
+                        },
+                        onMove = {
+                            batchMoveFolderInput = ""
+                            showBatchMoveSheet = true
+                        },
+                        onVaultToggle = {
+                            if (inVault) viewModel.restoreSelectedFromVault()
+                            else viewModel.moveSelectedToVault()
+                        },
+                        onTrashOrDelete = {
+                            if (inTrash) confirmBatchDeleteTrash = true
+                            else viewModel.moveSelectedToTrash()
+                        },
+                        onRestoreTrash = { viewModel.restoreSelectedFromTrash() }
+                    )
+                } else if (!inLibrarySubScreen) {
                     val navColors = NavigationBarItemDefaults.colors(
                         selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
                         selectedTextColor = MaterialTheme.colorScheme.onBackground,
@@ -447,7 +536,13 @@ fun SmartGalleryApp(
                     NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                         NavigationBarItem(
                             selected = uiState.activeTab == GalleryTab.TIMELINE,
-                            onClick = { viewModel.selectTab(GalleryTab.TIMELINE) },
+                            onClick = {
+                                if (uiState.activeTab == GalleryTab.TIMELINE) {
+                                    scope.launch { timelineGridState.animateScrollToItem(0) }
+                                } else {
+                                    viewModel.selectTab(GalleryTab.TIMELINE)
+                                }
+                            },
                             icon = {
                                 Icon(
                                     if (uiState.activeTab == GalleryTab.TIMELINE) Icons.Filled.PhotoLibrary
@@ -461,7 +556,17 @@ fun SmartGalleryApp(
                         )
                         NavigationBarItem(
                             selected = uiState.activeTab == GalleryTab.FOLDERS,
-                            onClick = { viewModel.selectTab(GalleryTab.FOLDERS) },
+                            onClick = {
+                                if (uiState.activeTab == GalleryTab.FOLDERS) {
+                                    if (uiState.selectedFolder != null) {
+                                        viewModel.selectFolder(null)
+                                    } else {
+                                        scope.launch { albumsGridState.animateScrollToItem(0) }
+                                    }
+                                } else {
+                                    viewModel.selectTab(GalleryTab.FOLDERS)
+                                }
+                            },
                             icon = {
                                 Icon(
                                     if (uiState.activeTab == GalleryTab.FOLDERS) Icons.Filled.Folder
@@ -475,7 +580,13 @@ fun SmartGalleryApp(
                         )
                         NavigationBarItem(
                             selected = uiState.activeTab == GalleryTab.FAVORITES,
-                            onClick = { viewModel.selectTab(GalleryTab.FAVORITES) },
+                            onClick = {
+                                if (uiState.activeTab == GalleryTab.FAVORITES) {
+                                    scope.launch { favoritesGridState.animateScrollToItem(0) }
+                                } else {
+                                    viewModel.selectTab(GalleryTab.FAVORITES)
+                                }
+                            },
                             icon = {
                                 Icon(
                                     if (uiState.activeTab == GalleryTab.FAVORITES) Icons.Filled.Favorite
@@ -489,7 +600,13 @@ fun SmartGalleryApp(
                         )
                         NavigationBarItem(
                             selected = uiState.activeTab == GalleryTab.LIBRARY,
-                            onClick = { viewModel.selectTab(GalleryTab.LIBRARY) },
+                            onClick = {
+                                if (uiState.activeTab == GalleryTab.LIBRARY) {
+                                    viewModel.openLibrarySection(LibrarySection.HOME)
+                                } else {
+                                    viewModel.selectTab(GalleryTab.LIBRARY)
+                                }
+                            },
                             icon = { Icon(Icons.Outlined.VideoLibrary, contentDescription = "Library") },
                             label = { Text("Library", maxLines = 1, softWrap = false) },
                             colors = navColors,
@@ -558,6 +675,8 @@ fun SmartGalleryApp(
                             onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
                             gridState = timelineGridState,
                             groupByDate = true,
+                            selectedHashes = uiState.selectedHashes,
+                            onSelectionChanged = { viewModel.setSelectedHashes(it) },
                             emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
                             emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
                                 "Try a different filename or album name."
@@ -572,10 +691,11 @@ fun SmartGalleryApp(
                         if (selectedFolder == null) {
                             AlbumsGrid(
                                 folders = folders,
+                                gridState = albumsGridState,
                                 onFolderClick = { viewModel.selectFolder(it.folderName) }
                             )
                         } else {
-                            BackHandler(enabled = uiState.activeViewerMedia == null) {
+                            BackHandler(enabled = uiState.activeViewerMedia == null && !selectionMode) {
                                 viewModel.selectFolder(null)
                             }
                             PinchZoomMediaGrid(
@@ -585,6 +705,8 @@ fun SmartGalleryApp(
                                 onColumnsChanged = { viewModel.setGridColumns(it) },
                                 onMediaClick = { handleMediaClick(it, activeFolderMedia, ViewerSource.FOLDER) },
                                 gridState = folderGridState,
+                                selectedHashes = uiState.selectedHashes,
+                                onSelectionChanged = { viewModel.setSelectedHashes(it) },
                                 emptyTitle = "This album is empty",
                                 emptySubtitle = "Photos and videos you add to $selectedFolder will appear here."
                             )
@@ -599,6 +721,8 @@ fun SmartGalleryApp(
                             onColumnsChanged = { viewModel.setGridColumns(it) },
                             onMediaClick = { handleMediaClick(it, favoriteMedia, ViewerSource.FAVORITES) },
                             gridState = favoritesGridState,
+                            selectedHashes = uiState.selectedHashes,
+                            onSelectionChanged = { viewModel.setSelectedHashes(it) },
                             emptyTitle = "No favorites yet",
                             emptySubtitle = "Tap the heart icon while viewing a photo to save it here."
                         )
@@ -621,7 +745,7 @@ fun SmartGalleryApp(
                             }
 
                             LibrarySection.VAULT -> {
-                                BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                BackHandler(enabled = uiState.activeViewerMedia == null && !selectionMode) {
                                     viewModel.openLibrarySection(LibrarySection.HOME)
                                 }
                                 PrivateVaultContent(
@@ -633,6 +757,8 @@ fun SmartGalleryApp(
                                     vaultItems = vaultMedia,
                                     columns = uiState.gridColumns,
                                     gridState = vaultGridState,
+                                    selectedHashes = uiState.selectedHashes,
+                                    onSelectionChanged = { viewModel.setSelectedHashes(it) },
                                     onBiometricSuccess = { viewModel.onBiometricUnlockSuccess() },
                                     onVerifyPin = { viewModel.verifyVaultPin(it) },
                                     onUpdatePin = { viewModel.updateVaultPin(it) },
@@ -643,12 +769,15 @@ fun SmartGalleryApp(
                             }
 
                             LibrarySection.TRASH -> {
-                                BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                BackHandler(enabled = uiState.activeViewerMedia == null && !selectionMode) {
                                     viewModel.openLibrarySection(LibrarySection.HOME)
                                 }
                                 TrashBinContent(
                                     trashedItems = trashedMedia,
                                     columns = uiState.gridColumns,
+                                    gridState = trashGridState,
+                                    selectedHashes = uiState.selectedHashes,
+                                    onSelectionChanged = { viewModel.setSelectedHashes(it) },
                                     onColumnsChanged = { viewModel.setGridColumns(it) },
                                     onRestoreItem = { viewModel.restoreFromTrash(it.fileHash) },
                                     onDeleteItemPermanently = { viewModel.purgeTrashPermanently(listOf(it.fileHash)) },
@@ -728,6 +857,212 @@ fun SmartGalleryApp(
     // Keep unused reference clean for lifecycle re-reads
     @Suppress("UNUSED_EXPRESSION")
     resumeTick
+
+    if (showBatchMoveSheet) {
+        val realDestinations = folders.map { it.folderName }
+            .distinct()
+            .filter { it != uiState.selectedFolder && it != "Vault (.nomedia)" }
+            .sorted()
+
+        ModalBottomSheet(
+            onDismissRequest = { showBatchMoveSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Move ${uiState.selectedHashes.size} item${if (uiState.selectedHashes.size == 1) "" else "s"} to album",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = batchMoveFolderInput,
+                        onValueChange = { batchMoveFolderInput = it },
+                        label = { Text("New album name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        enabled = batchMoveFolderInput.isNotBlank(),
+                        onClick = {
+                            val name = batchMoveFolderInput.trim()
+                            showBatchMoveSheet = false
+                            viewModel.moveSelectedToFolder(name)
+                        }
+                    ) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (realDestinations.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Existing albums",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    realDestinations.forEach { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showBatchMoveSheet = false
+                                    viewModel.moveSelectedToFolder(folder)
+                                }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = folder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmBatchDeleteTrash) {
+        AlertDialog(
+            onDismissRequest = { confirmBatchDeleteTrash = false },
+            title = { Text("Delete permanently?") },
+            text = {
+                Text("This permanently deletes ${uiState.selectedHashes.size} item${if (uiState.selectedHashes.size == 1) "" else "s"}. This can't be undone.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmBatchDeleteTrash = false
+                        viewModel.purgeSelectedFromTrash()
+                    }
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmBatchDeleteTrash = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SelectionActionBar(
+    inTrash: Boolean,
+    inVault: Boolean,
+    allFavorited: Boolean,
+    onShare: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onMove: () -> Unit,
+    onVaultToggle: () -> Unit,
+    onTrashOrDelete: () -> Unit,
+    onRestoreTrash: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (inTrash) {
+                SelectionActionButton(
+                    icon = Icons.Default.RestoreFromTrash,
+                    label = "Restore",
+                    onClick = onRestoreTrash,
+                    modifier = Modifier.weight(1f)
+                )
+                SelectionActionButton(
+                    icon = Icons.Default.DeleteForever,
+                    label = "Delete",
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    onClick = onTrashOrDelete,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                SelectionActionButton(
+                    icon = Icons.Default.Share,
+                    label = "Share",
+                    onClick = onShare,
+                    modifier = Modifier.weight(1f)
+                )
+                SelectionActionButton(
+                    icon = if (allFavorited) Icons.Default.Favorite else Icons.Outlined.FavoriteBorder,
+                    label = if (allFavorited) "Unfav" else "Fav",
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.weight(1f)
+                )
+                if (!inVault) {
+                    SelectionActionButton(
+                        icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                        label = "Move",
+                        onClick = onMove,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                SelectionActionButton(
+                    icon = if (inVault) Icons.Default.LockOpen else Icons.Default.Lock,
+                    label = if (inVault) "Unhide" else "Vault",
+                    onClick = onVaultToggle,
+                    modifier = Modifier.weight(1f)
+                )
+                SelectionActionButton(
+                    icon = Icons.Default.DeleteOutline,
+                    label = "Trash",
+                    tint = MaterialTheme.colorScheme.tertiary,
+                    onClick = onTrashOrDelete,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionActionButton(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    tint: Color = MaterialTheme.colorScheme.onSurface
+) {
+    Column(
+        modifier = modifier
+            .clickable(onClick = onClick)
+            .padding(vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(22.dp))
+        Spacer(modifier = Modifier.height(3.dp))
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = tint, maxLines = 1)
+    }
 }
 
 @Composable
@@ -776,6 +1111,7 @@ private fun StoragePermissionsDialog(
 @Composable
 private fun AlbumsGrid(
     folders: List<FolderSummary>,
+    gridState: LazyGridState,
     onFolderClick: (FolderSummary) -> Unit
 ) {
     if (folders.isEmpty()) {
@@ -810,6 +1146,7 @@ private fun AlbumsGrid(
     }
 
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(2),
         contentPadding = PaddingValues(12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -1370,7 +1707,9 @@ private fun PrivateVaultContent(
     pinError: String?,
     vaultItems: List<MediaFileEntity>,
     columns: Int,
-    gridState: androidx.compose.foundation.lazy.grid.LazyGridState,
+    gridState: LazyGridState,
+    selectedHashes: Set<String>,
+    onSelectionChanged: (Set<String>) -> Unit,
     onBiometricSuccess: () -> Unit,
     onVerifyPin: (String) -> Unit,
     onUpdatePin: (String) -> Unit,
@@ -1492,6 +1831,8 @@ private fun PrivateVaultContent(
                 onColumnsChanged = onColumnsChanged,
                 onMediaClick = onMediaClick,
                 gridState = gridState,
+                selectedHashes = selectedHashes,
+                onSelectionChanged = onSelectionChanged,
                 emptyTitle = "Vault is empty",
                 emptySubtitle = "Open any photo and choose More → Move to Private Vault."
             )
@@ -1536,6 +1877,9 @@ private fun PrivateVaultContent(
 private fun TrashBinContent(
     trashedItems: List<MediaFileEntity>,
     columns: Int,
+    gridState: LazyGridState,
+    selectedHashes: Set<String>,
+    onSelectionChanged: (Set<String>) -> Unit,
     onColumnsChanged: (Int) -> Unit,
     onRestoreItem: (MediaFileEntity) -> Unit,
     onDeleteItemPermanently: (MediaFileEntity) -> Unit,
@@ -1580,6 +1924,9 @@ private fun TrashBinContent(
             highlightedFileHash = null,
             onColumnsChanged = onColumnsChanged,
             onMediaClick = { selectedTrashItem = it },
+            gridState = gridState,
+            selectedHashes = selectedHashes,
+            onSelectionChanged = onSelectionChanged,
             emptyTitle = "Trash is empty",
             emptySubtitle = "Deleted photos and videos stay here for 30 days before removal."
         )
