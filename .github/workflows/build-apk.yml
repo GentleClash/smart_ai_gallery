@@ -80,6 +80,7 @@ jobs:
           cp app/build/outputs/apk/release/app-release.apk "$ASSET_NAME"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET_NAME" --clobber
+            gh release edit "$TAG" --draft=false
           else
             gh release create "$TAG" "$ASSET_NAME" --title "$TAG" --generate-notes
           fi
