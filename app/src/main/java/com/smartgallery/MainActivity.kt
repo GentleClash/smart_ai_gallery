@@ -9,6 +9,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -101,8 +107,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -643,36 +651,6 @@ fun SmartGalleryApp(
                     }
                 }
 
-                uiState.statusBannerMessage?.let { msg ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .clickable { viewModel.clearStatusBanner() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Dismiss",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                }
-
                 when (uiState.activeTab) {
                     GalleryTab.TIMELINE -> {
                         PinchZoomMediaGrid(
@@ -859,6 +837,45 @@ fun SmartGalleryApp(
                 onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
                 onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) }
             )
+        }
+
+        // Auto-dismissing floating bottom toast (layered above bottom nav, selection bar, and viewer)
+        var lastStatusMessage by remember { mutableStateOf("") }
+        LaunchedEffect(uiState.statusBannerMessage) {
+            val msg = uiState.statusBannerMessage
+            if (msg != null) {
+                lastStatusMessage = msg
+                delay(2800L)
+                viewModel.clearStatusBanner()
+            }
+        }
+
+        AnimatedVisibility(
+            visible = uiState.statusBannerMessage != null,
+            enter = fadeIn(animationSpec = tween(180)) +
+                slideInVertically(animationSpec = tween(220)) { it / 2 },
+            exit = fadeOut(animationSpec = tween(240)) +
+                slideOutVertically(animationSpec = tween(220)) { it / 2 },
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, bottom = 92.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.96f),
+                shape = RoundedCornerShape(24.dp),
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .shadow(8.dp, RoundedCornerShape(24.dp))
+                    .clickable { viewModel.clearStatusBanner() }
+            ) {
+                Text(
+                    text = lastStatusMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
+                )
+            }
         }
     }
 

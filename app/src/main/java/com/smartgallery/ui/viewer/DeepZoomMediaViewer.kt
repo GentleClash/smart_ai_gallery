@@ -960,8 +960,6 @@ private fun createPagerImageContainer(
         orientation = SubsamplingScaleImageView.ORIENTATION_USE_EXIF
         setExecutor(SharedTileDecoderExecutor)
         setEagerLoadingEnabled(true)
-        setMinimumDpi(40)
-        setDoubleTapZoomDpi(120)
         setDoubleTapZoomDuration(220)
         setPanLimit(SubsamplingScaleImageView.PAN_LIMIT_INSIDE)
         setQuickScaleEnabled(true)
@@ -1037,6 +1035,39 @@ private class PagerFriendlySubsamplingImageView(context: Context) : SubsamplingS
             }
         }
     )
+
+    override fun onReady() {
+        super.onReady()
+        applyDynamicZoomLimits()
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        applyDynamicZoomLimits()
+    }
+
+    /**
+     * Prevents small/low-resolution images from hitting SSIV's DPI-based maxScale or
+     * doubleTapZoomScale at fit-to-screen size (which previously disabled zoom completely).
+     */
+    private fun applyDynamicZoomLimits() {
+        if (!isReady || sWidth <= 0 || sHeight <= 0 || width <= 0 || height <= 0) return
+        val effW = if (appliedOrientation == 90 || appliedOrientation == 270) sHeight else sWidth
+        val effH = if (appliedOrientation == 90 || appliedOrientation == 270) sWidth else sHeight
+        val fitScale = minOf(width.toFloat() / effW.toFloat(), height.toFloat() / effH.toFloat())
+            .takeIf { it > 0f } ?: minScale.takeIf { it > 0f } ?: 1f
+
+        val densityDpi = resources.displayMetrics.densityDpi.toFloat().coerceAtLeast(160f)
+        val dpiMaxScale = densityDpi / 40f
+        val dpiDoubleTapScale = densityDpi / 120f
+
+        val targetMaxScale = maxOf(dpiMaxScale, fitScale * 6f)
+        val targetDoubleTapScale = maxOf(dpiDoubleTapScale, fitScale * 2.5f)
+            .coerceAtMost(targetMaxScale)
+
+        setMaxScale(targetMaxScale)
+        setDoubleTapZoomScale(targetDoubleTapScale)
+    }
 
     fun shouldOwnGesture(): Boolean {
         if (isMultiTouch) return true

@@ -1,3 +1,6 @@
+import java.io.File
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
@@ -14,13 +17,32 @@ android {
         minSdk = 26
         targetSdk = 36
         versionCode = 1
-        versionName = "1.0.0-module1"
+        versionName = "0.1.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    val keystoreProps = Properties().apply {
+        val propsFile = file("${rootDir}/keystore.properties")
+        if (propsFile.exists()) {
+            propsFile.inputStream().use { load(it) }
+        }
+    }
+    val releaseStorePath = System.getenv("KEYSTORE_FILE")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("storeFile")?.takeIf { it.isNotBlank() }
+    val releaseStorePassword = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty("storePassword")?.takeIf { it.isNotEmpty() }
+    val releaseKeyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() }
+        ?: keystoreProps.getProperty("keyAlias")?.takeIf { it.isNotBlank() }
+    val releaseKeyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotEmpty() }
+        ?: keystoreProps.getProperty("keyPassword")?.takeIf { it.isNotEmpty() }
+    val releaseKeystoreFile = releaseStorePath?.let { path ->
+        val raw = File(path)
+        if (raw.isAbsolute) raw else rootProject.file(path)
     }
 
     val customDebugKeystore = file("${rootDir}/debug.keystore")
@@ -35,6 +57,23 @@ android {
         signingConfigs.getByName("debug")
     }
 
+    val activeReleaseSigning = if (
+        releaseKeystoreFile != null &&
+        releaseKeystoreFile.exists() &&
+        !releaseStorePassword.isNullOrEmpty() &&
+        !releaseKeyAlias.isNullOrEmpty() &&
+        !releaseKeyPassword.isNullOrEmpty()
+    ) {
+        signingConfigs.create("releaseConfig") {
+            storeFile = releaseKeystoreFile
+            storePassword = releaseStorePassword
+            keyAlias = releaseKeyAlias
+            keyPassword = releaseKeyPassword
+        }
+    } else {
+        activeDebugSigning
+    }
+
     buildTypes {
         debug {
             signingConfig = activeDebugSigning
@@ -42,7 +81,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = activeDebugSigning
+            signingConfig = activeReleaseSigning
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
