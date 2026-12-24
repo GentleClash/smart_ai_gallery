@@ -37,14 +37,16 @@ object XxHash64 {
 
     /**
      * Computes the same canonical xxHash64 ([First 64KB] + [Middle 64KB] + [8-byte File Size])
-     * while optionally reusing [scratchBuffer] (size >= 128KB + 8) and passing the already-read
-     * first 64KB header slice to [onHeader] so callers can inspect XMP headers without reopening the file.
+     * while optionally reusing [scratchBuffer] (size >= 128KB + 8), passing the already-read
+     * first 64KB header slice to [onHeader], and optionally letting [onOpenRaf] inspect the
+     * already-open [RandomAccessFile] after hashing (avoiding a second FUSE open/close syscall).
      */
     fun computeFastFileHashWithHeader(
         file: File,
         seed: Long = 0L,
         scratchBuffer: ByteArray? = null,
-        onHeader: ((header: ByteArray, length: Int) -> Unit)? = null
+        onHeader: ((header: ByteArray, length: Int) -> Unit)? = null,
+        onOpenRaf: ((raf: RandomAccessFile, fileSize: Long, header: ByteArray, headerLength: Int) -> Unit)? = null
     ): String {
         val fileSize = file.length()
         if (!file.exists() || fileSize <= 0L) {
@@ -94,6 +96,8 @@ object XxHash64 {
                 .putLong(fileSize)
 
             val rawHash = hashBytes(buffer, totalBufferSize, seed)
+            // After rawHash is computed, buffer[0..firstReadSize) still holds the unmodified first 64KB header
+            onOpenRaf?.invoke(raf, fileSize, buffer, firstReadSize)
             formatHex(rawHash)
         }
     }

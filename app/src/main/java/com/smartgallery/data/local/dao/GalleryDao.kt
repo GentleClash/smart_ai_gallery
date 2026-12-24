@@ -22,11 +22,13 @@ data class ExistingMediaScanRow(
     @ColumnInfo(name = "content_hash") val contentHash: String,
     @ColumnInfo(name = "file_path") val filePath: String,
     @ColumnInfo(name = "folder_name") val folderName: String,
+    @ColumnInfo(name = "mime_type") val mimeType: String,
     @ColumnInfo(name = "media_store_id") val mediaStoreId: Long?,
     @ColumnInfo(name = "date_modified") val dateModified: Long,
     @ColumnInfo(name = "file_size") val fileSize: Long,
     @ColumnInfo(name = "is_private") val isPrivate: Int,
-    @ColumnInfo(name = "is_trashed") val isTrashed: Int
+    @ColumnInfo(name = "is_trashed") val isTrashed: Int,
+    @ColumnInfo(name = "is_motion_photo") val isMotionPhoto: Int
 )
 
 @Dao
@@ -38,8 +40,8 @@ interface GalleryDao {
 
     @Query(
         """
-        SELECT file_hash, content_hash, file_path, folder_name, media_store_id,
-               date_modified, file_size, is_private, is_trashed
+        SELECT file_hash, content_hash, file_path, folder_name, mime_type, media_store_id,
+               date_modified, file_size, is_private, is_trashed, is_motion_photo
         FROM media_files
         ORDER BY file_hash ASC
         LIMIT :limit
@@ -49,8 +51,8 @@ interface GalleryDao {
 
     @Query(
         """
-        SELECT file_hash, content_hash, file_path, folder_name, media_store_id,
-               date_modified, file_size, is_private, is_trashed
+        SELECT file_hash, content_hash, file_path, folder_name, mime_type, media_store_id,
+               date_modified, file_size, is_private, is_trashed, is_motion_photo
         FROM media_files
         WHERE file_hash > :lastHash
         ORDER BY file_hash ASC
@@ -351,6 +353,9 @@ interface GalleryDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMediaBatchIgnore(media: List<MediaFileEntity>): List<Long>
+
+    @Query("UPDATE media_files SET is_motion_photo = 1 WHERE file_hash IN (:fileHashes)")
+    suspend fun markMotionPhotosBatch(fileHashes: List<String>)
 
     @Query(
         """

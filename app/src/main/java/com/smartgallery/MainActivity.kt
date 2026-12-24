@@ -160,9 +160,9 @@ class MainActivity : FragmentActivity() {
 
         val database = SmartGalleryDatabase.getInstance(applicationContext)
         val trashManager = TrashManager(applicationContext, database.galleryDao())
-        val repository = GalleryRepository(applicationContext, database, database.galleryDao(), trashManager)
-        val vaultAuthManager = VaultAuthManager(applicationContext)
         val appPreferences = AppPreferences(applicationContext)
+        val repository = GalleryRepository(applicationContext, database, database.galleryDao(), trashManager, appPreferences)
+        val vaultAuthManager = VaultAuthManager(applicationContext)
         val storageProfiler = StorageProfiler(applicationContext, trashManager)
         val launchMode = SystemIntentHandler.parseInboundIntent(intent)
 

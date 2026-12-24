@@ -11,6 +11,7 @@ import androidx.room.withTransaction
 import com.smartgallery.core.hash.XxHash64
 import com.smartgallery.core.intent.SystemIntentHandler
 import com.smartgallery.core.media.MotionPhotoHelper
+import com.smartgallery.core.settings.AppPreferences
 import com.smartgallery.core.storage.TrashManager
 import com.smartgallery.core.storage.TrashOperationResult
 import com.smartgallery.data.local.SmartGalleryDatabase
@@ -43,7 +44,8 @@ class GalleryRepository(
     private val context: Context,
     private val database: SmartGalleryDatabase,
     private val dao: GalleryDao = database.galleryDao(),
-    private val trashManager: TrashManager = TrashManager(context, dao)
+    private val trashManager: TrashManager = TrashManager(context, dao),
+    private val appPreferences: AppPreferences? = null
 ) {
 
     private companion object {
@@ -53,6 +55,7 @@ class GalleryRepository(
         const val SCAN_BATCH_SIZE = 400
         const val SCAN_FLOW_THROTTLE_MS = 1000L
         const val HASH_SCRATCH_BUFFER_BYTES = 128 * 1024 + Long.SIZE_BYTES
+        const val MOTION_SCRATCH_BYTES = 64 * 1024
     }
 
     private data class ScannedCursorEntry(
@@ -239,7 +242,10 @@ class GalleryRepository(
                 pendingUpdates.clear()
             }
 
-            if (newCandidates.isEmpty()) return@withContext 0
+            if (newCandidates.isEmpty()) {
+                backfillMotionPhotosIfNeeded(existingByPath.values)
+                return@withContext 0
+            }
 
             val cpuCores = Runtime.getRuntime().availableProcessors()
             val workerCount = (cpuCores - 2).coerceIn(2, 6).coerceAtMost(newCandidates.size)
@@ -251,11 +257,12 @@ class GalleryRepository(
                 val producerJobs = List(workerCount) {
                     launch(Dispatchers.IO) {
                         val scratchBuffer = ByteArray(HASH_SCRATCH_BUFFER_BYTES)
+                        val motionScratch = ByteArray(MOTION_SCRATCH_BYTES)
                         while (true) {
                             val idx = nextIndex.getAndIncrement()
                             if (idx >= newCandidates.size) break
                             val entry = newCandidates[idx]
-                            val processed = inspectCandidateFile(entry, scratchBuffer) ?: continue
+                            val processed = inspectCandidateFile(entry, scratchBuffer, motionScratch) ?: continue
                             resultsChannel.send(processed)
                         }
                     }
@@ -355,11 +362,13 @@ class GalleryRepository(
                             contentHash = item.contentHash,
                             filePath = entry.filePath,
                             folderName = entry.folderName,
+                            mimeType = entry.mimeType,
                             mediaStoreId = entry.mediaStoreId,
                             dateModified = entry.dateModified,
                             fileSize = entry.fileSize,
                             isPrivate = 0,
-                            isTrashed = 0
+                            isTrashed = 0,
+                            isMotionPhoto = if (item.isMotionPhoto) 1 else 0
                         )
                         existingByPath[entry.filePath] = snapshotRow
                         existingByContentHash.getOrPut(item.contentHash) { ArrayList(2) }.add(snapshotRow)
@@ -374,12 +383,74 @@ class GalleryRepository(
                 flushBatch()
             }
 
+            backfillMotionPhotosIfNeeded(existingByPath.values)
             newFilesCount
         } finally {
             isScanActive.value = false
             scanCompletedSignal.tryEmit(Unit)
             scanMutex.unlock()
         }
+    }
+
+    /**
+     * One-time upgrade backfill (v0.1.1): re-checks already-indexed JPEG/HEIC rows that were
+     * marked `is_motion_photo = 0` by the v0.1.0 header-only check, using the fast O(1) detector.
+     * Skipped completely on subsequent launches once completed.
+     */
+    private suspend fun backfillMotionPhotosIfNeeded(existingRows: Collection<ExistingMediaScanRow>) {
+        val prefs = appPreferences ?: return
+        if (prefs.isMotionPhotoBackfillV1Done()) return
+
+        val candidates = existingRows.filter { row ->
+            row.isPrivate == 0 &&
+                row.isTrashed == 0 &&
+                row.isMotionPhoto == 0 &&
+                isMotionPhotoCandidate(row.mimeType, row.filePath)
+        }
+        if (candidates.isEmpty()) {
+            prefs.setMotionPhotoBackfillV1Done()
+            return
+        }
+
+        val cpuCores = Runtime.getRuntime().availableProcessors()
+        val workerCount = (cpuCores - 2).coerceIn(2, 6).coerceAtMost(candidates.size)
+        val nextIndex = AtomicInteger(0)
+        val foundHashes = Channel<String>(capacity = 256)
+
+        coroutineScope {
+            val workers = List(workerCount) {
+                launch(Dispatchers.IO) {
+                    val headerScratch = ByteArray(MOTION_SCRATCH_BYTES)
+                    val extraScratch = ByteArray(MOTION_SCRATCH_BYTES)
+                    while (true) {
+                        val idx = nextIndex.getAndIncrement()
+                        if (idx >= candidates.size) break
+                        val row = candidates[idx]
+                        val isHeic = isHeicOrHeifMedia(row.mimeType, row.filePath)
+                        if (MotionPhotoHelper.isMotionPhotoFast(File(row.filePath), isHeic, headerScratch, extraScratch)) {
+                            foundHashes.send(row.fileHash)
+                        }
+                    }
+                }
+            }
+            launch {
+                workers.forEach { it.join() }
+                foundHashes.close()
+            }
+
+            val batch = ArrayList<String>(SCAN_BATCH_SIZE)
+            for (hash in foundHashes) {
+                batch.add(hash)
+                if (batch.size >= SCAN_BATCH_SIZE) {
+                    dao.markMotionPhotosBatch(batch)
+                    batch.clear()
+                }
+            }
+            if (batch.isNotEmpty()) {
+                dao.markMotionPhotosBatch(batch)
+            }
+        }
+        prefs.setMotionPhotoBackfillV1Done()
     }
 
     private suspend fun loadExistingSnapshot(): Pair<HashMap<String, ExistingMediaScanRow>, HashMap<String, MutableList<ExistingMediaScanRow>>> {
@@ -485,25 +556,30 @@ class GalleryRepository(
 
     private fun inspectCandidateFile(
         entry: ScannedCursorEntry,
-        scratchBuffer: ByteArray
+        scratchBuffer: ByteArray,
+        motionScratch: ByteArray
     ): ProcessedNewFile? {
         val file = File(entry.filePath)
         if (!file.exists()) return null
 
         val mimeLower = entry.mimeType.lowercase(Locale.US)
-        val shouldCheckMotionPhoto = mimeLower == "image/jpeg" ||
-            mimeLower == "image/jpg" ||
-            mimeLower == "image/heic" ||
-            mimeLower == "image/heif"
+        val shouldCheckMotionPhoto = isMotionPhotoCandidate(mimeLower, entry.filePath)
+        val isHeic = isHeicOrHeifMedia(mimeLower, entry.filePath)
 
         var isMotion = false
-        val actualFileLength = if (entry.fileSize > 0L) entry.fileSize else file.length()
         val contentHash = XxHash64.computeFastFileHashWithHeader(
             file = file,
             scratchBuffer = scratchBuffer,
-            onHeader = if (shouldCheckMotionPhoto) {
-                { header, len ->
-                    isMotion = MotionPhotoHelper.isMotionPhotoHeaderBytes(header, len, actualFileLength)
+            onOpenRaf = if (shouldCheckMotionPhoto) {
+                { raf, actualFileLength, header, len ->
+                    isMotion = MotionPhotoHelper.isMotionPhotoFast(
+                        raf = raf,
+                        fileLength = actualFileLength,
+                        headerBytes = header,
+                        headerLength = len,
+                        isHeicOrHeif = isHeic,
+                        extraScratch = motionScratch
+                    )
                 }
             } else {
                 null
@@ -522,6 +598,30 @@ class GalleryRepository(
             exifOrientation = exifOrientation,
             isMotionPhoto = isMotion
         )
+    }
+
+    private fun isMotionPhotoCandidate(mimeType: String, filePath: String): Boolean {
+        val mimeLower = mimeType.lowercase(Locale.US)
+        if (mimeLower.startsWith("video/")) return false
+        if (mimeLower == "image/jpeg" ||
+            mimeLower == "image/jpg" ||
+            mimeLower == "image/heic" ||
+            mimeLower == "image/heif"
+        ) {
+            return true
+        }
+        if (mimeLower.isBlank() || mimeLower == "application/octet-stream") {
+            val ext = filePath.substringAfterLast('.', "").lowercase(Locale.US)
+            return ext == "jpg" || ext == "jpeg" || ext == "heic" || ext == "heif"
+        }
+        return false
+    }
+
+    private fun isHeicOrHeifMedia(mimeType: String, filePath: String): Boolean {
+        val mimeLower = mimeType.lowercase(Locale.US)
+        if (mimeLower == "image/heic" || mimeLower == "image/heif") return true
+        val ext = filePath.substringAfterLast('.', "").lowercase(Locale.US)
+        return ext == "heic" || ext == "heif"
     }
 
     private fun degreesToExifOrientation(degrees: Int): Int = when (((degrees % 360) + 360) % 360) {
