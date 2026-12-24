@@ -214,6 +214,7 @@ fun SmartGalleryApp(
     var batchMoveFolderInput by remember { mutableStateOf("") }
     var confirmBatchMoveToTrash by remember { mutableStateOf(false) }
     var confirmBatchDeleteTrash by remember { mutableStateOf(false) }
+    var confirmDeselectAll by remember { mutableStateOf(false) }
     var resumeTick by remember { mutableIntStateOf(0) }
     var launchPermissionCheckDone by remember { mutableStateOf(false) }
     var hasAllFiles by remember { mutableStateOf(SystemIntentHandler.hasAllFilesAccess()) }
@@ -374,11 +375,14 @@ fun SmartGalleryApp(
                         },
                         actions = {
                             val selectAllLimit = if (uiState.activeTab == GalleryTab.TIMELINE) 100 else null
-                            val targetAllCount = selectAllLimit?.let { minOf(currentSelectableList.size, it) }
-                                ?: currentSelectableList.size
                             IconButton(onClick = {
-                                if (uiState.selectedHashes.size >= targetAllCount && targetAllCount > 0) {
-                                    viewModel.clearSelection()
+                                val window = GalleryViewModel.computeSelectAllWindow(
+                                    items = currentSelectableList,
+                                    selectedHashes = uiState.selectedHashes,
+                                    maxCount = selectAllLimit
+                                )
+                                if (window.isAlreadySelected) {
+                                    confirmDeselectAll = true
                                 } else {
                                     viewModel.selectAll(currentSelectableList, maxCount = selectAllLimit)
                                 }
@@ -990,6 +994,32 @@ fun SmartGalleryApp(
             },
             dismissButton = {
                 TextButton(onClick = { confirmBatchDeleteTrash = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (confirmDeselectAll) {
+        val count = uiState.selectedHashes.size
+        AlertDialog(
+            onDismissRequest = { confirmDeselectAll = false },
+            title = { Text("Deselect all?") },
+            text = {
+                Text("This will deselect $count selected item${if (count == 1) "" else "s"}.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeselectAll = false
+                        viewModel.clearSelection()
+                    }
+                ) {
+                    Text("Deselect")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeselectAll = false }) {
                     Text("Cancel")
                 }
             }

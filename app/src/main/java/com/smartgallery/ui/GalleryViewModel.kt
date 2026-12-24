@@ -219,19 +219,56 @@ class GalleryViewModel(
     }
 
     fun selectAll(items: List<MediaFileEntity>, maxCount: Int? = null) {
-        val limited = if (maxCount != null && items.size > maxCount) {
-            items.take(maxCount)
-        } else {
-            items
-        }
-        _uiState.update {
-            it.copy(
-                selectedHashes = limited.map { item -> item.fileHash }.toSet(),
-                statusBannerMessage = if (maxCount != null && items.size > maxCount) {
-                    "Selected first $maxCount items"
+        val window = computeSelectAllWindow(
+            items = items,
+            selectedHashes = _uiState.value.selectedHashes,
+            maxCount = maxCount
+        )
+        if (window.hashes.isEmpty()) return
+        val selectedCount = window.endExclusive - window.startIndex
+        _uiState.update { state ->
+            state.copy(
+                selectedHashes = state.selectedHashes + window.hashes,
+                statusBannerMessage = if (maxCount != null && items.size > selectedCount) {
+                    "Selected $selectedCount items (#${window.startIndex + 1}–#${window.endExclusive})"
                 } else {
-                    it.statusBannerMessage
+                    state.statusBannerMessage
                 }
+            )
+        }
+    }
+
+    data class SelectAllWindow(
+        val startIndex: Int,
+        val endExclusive: Int,
+        val hashes: Set<String>,
+        val isAlreadySelected: Boolean
+    )
+
+    companion object {
+        fun computeSelectAllWindow(
+            items: List<MediaFileEntity>,
+            selectedHashes: Set<String>,
+            maxCount: Int?
+        ): SelectAllWindow {
+            if (items.isEmpty()) return SelectAllWindow(0, 0, emptySet(), false)
+            val startIndex = if (maxCount != null && selectedHashes.isNotEmpty()) {
+                items.indexOfFirst { it.fileHash in selectedHashes }.coerceAtLeast(0)
+            } else {
+                0
+            }
+            val endExclusive = if (maxCount != null) {
+                minOf(items.size, startIndex + maxCount)
+            } else {
+                items.size
+            }
+            val windowHashes = items.subList(startIndex, endExclusive).map { it.fileHash }.toSet()
+            val alreadySelected = windowHashes.isNotEmpty() && selectedHashes.containsAll(windowHashes)
+            return SelectAllWindow(
+                startIndex = startIndex,
+                endExclusive = endExclusive,
+                hashes = windowHashes,
+                isAlreadySelected = alreadySelected
             )
         }
     }
@@ -765,6 +802,7 @@ class GalleryViewModel(
     }
 
     fun syncMediaStore() {
+        if (_uiState.value.isScanning) return
         viewModelScope.launch {
             _uiState.update { it.copy(isScanning = true) }
             val added = repository.scanAndSyncMediaStore()

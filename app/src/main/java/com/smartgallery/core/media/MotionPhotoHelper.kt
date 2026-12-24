@@ -34,6 +34,20 @@ object MotionPhotoHelper {
         'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()
     )
     private val OEM_TRAILER_MARKER = "MotionPhoto_Data".toByteArray(Charsets.ISO_8859_1)
+    private val MOTION_PHOTO_HEADER_MARKER = "MotionPhoto".toByteArray(Charsets.ISO_8859_1)
+    private val MICRO_VIDEO_HEADER_MARKER = "MicroVideo".toByteArray(Charsets.ISO_8859_1)
+
+    /**
+     * Zero-I/O, allocation-free header check for bulk gallery scanning.
+     * Inspects already-read initial header bytes for standard Android Motion Photo v1/v2 XMP markers.
+     * Deep 16MB tail scans are intentionally avoided during bulk indexing.
+     */
+    fun isMotionPhotoHeaderBytes(headerBytes: ByteArray, length: Int, fileLength: Long): Boolean {
+        if (fileLength < MIN_MOTION_FILE_BYTES || length <= 0) return false
+        val safeLen = minOf(headerBytes.size, length)
+        return indexOfBytes(headerBytes, safeLen, MOTION_PHOTO_HEADER_MARKER) >= 0 ||
+            indexOfBytes(headerBytes, safeLen, MICRO_VIDEO_HEADER_MARKER) >= 0
+    }
 
     fun isMotionPhoto(file: File): Boolean {
         if (!file.exists() || file.length() < MIN_MOTION_FILE_BYTES) return false
@@ -166,11 +180,23 @@ object MotionPhotoHelper {
     }
 
     private fun indexOfBytes(haystack: ByteArray, length: Int, needle: ByteArray): Int {
-        outer@ for (i in 0..length - needle.size) {
-            for (j in needle.indices) {
-                if (haystack[i + j] != needle[j]) continue@outer
+        val needleLen = needle.size
+        if (needleLen == 0 || length < needleLen) return -1
+        val first = needle[0]
+        val limit = length - needleLen
+        var i = 0
+        while (i <= limit) {
+            if (haystack[i] == first) {
+                var matched = true
+                for (j in 1 until needleLen) {
+                    if (haystack[i + j] != needle[j]) {
+                        matched = false
+                        break
+                    }
+                }
+                if (matched) return i
             }
-            return i
+            i++
         }
         return -1
     }

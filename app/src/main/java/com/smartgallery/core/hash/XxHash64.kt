@@ -32,6 +32,20 @@ object XxHash64 {
      * @return 16-character lowercase hexadecimal xxHash64 string.
      */
     fun computeFastFileHash(file: File, seed: Long = 0L): String {
+        return computeFastFileHashWithHeader(file, seed, scratchBuffer = null, onHeader = null)
+    }
+
+    /**
+     * Computes the same canonical xxHash64 ([First 64KB] + [Middle 64KB] + [8-byte File Size])
+     * while optionally reusing [scratchBuffer] (size >= 128KB + 8) and passing the already-read
+     * first 64KB header slice to [onHeader] so callers can inspect XMP headers without reopening the file.
+     */
+    fun computeFastFileHashWithHeader(
+        file: File,
+        seed: Long = 0L,
+        scratchBuffer: ByteArray? = null,
+        onHeader: ((header: ByteArray, length: Int) -> Unit)? = null
+    ): String {
         val fileSize = file.length()
         if (!file.exists() || fileSize <= 0L) {
             return formatHex(hashBytes(file.absolutePath.encodeToByteArray(), seed))
@@ -54,11 +68,18 @@ object XxHash64 {
             }
 
             val totalBufferSize = firstReadSize + middleReadSize + Long.SIZE_BYTES
-            val buffer = ByteArray(totalBufferSize)
+            val buffer = if (scratchBuffer != null && scratchBuffer.size >= totalBufferSize) {
+                scratchBuffer
+            } else {
+                ByteArray(totalBufferSize)
+            }
 
             // 1. Read First 64KB
             raf.seek(0L)
             raf.readFully(buffer, 0, firstReadSize)
+
+            // Let caller inspect the first 64KB (e.g., XMP Motion Photo check) with zero extra I/O
+            onHeader?.invoke(buffer, firstReadSize)
 
             // 2. Read Middle 64KB (if file > 64KB)
             if (middleReadSize > 0) {
@@ -67,11 +88,12 @@ object XxHash64 {
             }
 
             // 3. Append 8-byte File Size (Little Endian)
-            ByteBuffer.wrap(buffer, firstReadSize + middleReadSize, Long.SIZE_BYTES)
+            val sizeOffset = firstReadSize + middleReadSize
+            ByteBuffer.wrap(buffer, sizeOffset, Long.SIZE_BYTES)
                 .order(ByteOrder.LITTLE_ENDIAN)
                 .putLong(fileSize)
 
-            val rawHash = hashBytes(buffer, seed)
+            val rawHash = hashBytes(buffer, totalBufferSize, seed)
             formatHex(rawHash)
         }
     }
@@ -79,9 +101,10 @@ object XxHash64 {
     /**
      * Pure Kotlin canonical xxHash64 implementation over a ByteArray.
      */
-    fun hashBytes(input: ByteArray, seed: Long = 0L): Long {
-        val length = input.size
-        val buf = ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN)
+    fun hashBytes(input: ByteArray, seed: Long = 0L): Long = hashBytes(input, input.size, seed)
+
+    fun hashBytes(input: ByteArray, length: Int, seed: Long = 0L): Long {
+        val buf = ByteBuffer.wrap(input, 0, length).order(ByteOrder.LITTLE_ENDIAN)
         var offset = 0
         var h64: Long
 

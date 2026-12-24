@@ -53,15 +53,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -84,8 +85,8 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.size.Precision
 import com.smartgallery.data.local.entity.MediaFileEntity
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
@@ -415,15 +416,39 @@ private fun FastDateScrollbar(
     onDraggingChanged: (Boolean) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val thumbHeightDp = 46.dp
+    val touchWidthDp = 52.dp
+    val touchHeightDp = 64.dp
     val thumbHeightPx = with(density) { thumbHeightDp.toPx() }
     val verticalPaddingPx = with(density) { 12.dp.toPx() }
+    val touchCenterOffsetPx = with(density) { ((touchHeightDp - thumbHeightDp) / 2).toPx() }
+
+    val currentEntries by rememberUpdatedState(entries)
+    val currentOnDraggingChanged by rememberUpdatedState(onDraggingChanged)
 
     var isDragging by remember { mutableStateOf(false) }
     var dragFraction by remember { mutableFloatStateOf(0f) }
     var scrollbarVisible by remember { mutableStateOf(false) }
+
+    // Single conflated scroll queue throttled to at most one jump per display frame
+    val scrollRequests = remember { Channel<Int>(capacity = Channel.CONFLATED) }
+    LaunchedEffect(gridState) {
+        for (targetIndex in scrollRequests) {
+            if (targetIndex != gridState.firstVisibleItemIndex) {
+                gridState.scrollToItem(targetIndex)
+            }
+            withFrameNanos { }
+        }
+    }
+
+    // Guarantee parent grid touch input is ALWAYS unlocked if scrollbar leaves composition mid-drag
+    DisposableEffect(Unit) {
+        onDispose {
+            scrollRequests.close()
+            currentOnDraggingChanged(false)
+        }
+    }
 
     val canScroll by remember {
         derivedStateOf {
@@ -444,6 +469,7 @@ private fun FastDateScrollbar(
             }
         }
     }
+    val currentScrollFraction by rememberUpdatedState(scrollFraction)
 
     val isScrollInProgress = gridState.isScrollInProgress
 
@@ -456,33 +482,44 @@ private fun FastDateScrollbar(
         if (isScrollInProgress || isDragging) {
             scrollbarVisible = true
         } else if (scrollbarVisible) {
-            delay(1300L)
+            delay(1600L)
             scrollbarVisible = false
         }
     }
 
     val activeFraction = if (isDragging) dragFraction else scrollFraction
 
+    // Cache formatter & day bucket basis so dragging never allocates SimpleDateFormat per pixel
+    val dateFormatCache = remember {
+        val tz = TimeZone.getDefault()
+        val now = System.currentTimeMillis()
+        val todayDay = (now + tz.getOffset(now)) / MILLIS_PER_DAY
+        Triple(SimpleDateFormat("MMM d, yyyy", Locale.getDefault()), tz, todayDay)
+    }
+
     val currentDateLabel = remember(entries, activeFraction, isDragging) {
         if (!isDragging || entries.isEmpty()) {
             ""
         } else {
-            val targetIdx = (activeFraction * entries.lastIndex).roundToInt().coerceIn(0, entries.lastIndex)
-            formatEntryDateLabel(entries, targetIdx)
+            val visibleEstimate = gridState.layoutInfo.visibleItemsInfo.size.coerceAtLeast(1)
+            val maxFirst = (entries.size - visibleEstimate).coerceAtLeast(0)
+            val targetIdx = (activeFraction * maxFirst).roundToInt().coerceIn(0, entries.lastIndex)
+            formatEntryDateLabel(entries, targetIdx, dateFormatCache.first, dateFormatCache.second, dateFormatCache.third)
         }
     }
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxHeight()
-            .width(200.dp) // Room for floating date pill without clipping
+            .width(216.dp) // Room for floating date pill without clipping
     ) {
         val trackHeightPx = (constraints.maxHeight.toFloat() - thumbHeightPx - verticalPaddingPx * 2f)
             .coerceAtLeast(1f)
-        val thumbOffsetY = (verticalPaddingPx + activeFraction * trackHeightPx).roundToInt()
+        val currentTrackHeightPx by rememberUpdatedState(trackHeightPx)
+        val thumbOffsetY = (verticalPaddingPx + activeFraction * trackHeightPx - touchCenterOffsetPx).roundToInt()
 
         AnimatedVisibility(
-            visible = scrollbarVisible,
+            visible = scrollbarVisible || isDragging,
             enter = fadeIn(animationSpec = tween(durationMillis = 220)) +
                 slideInHorizontally(animationSpec = tween(durationMillis = 240)) { it / 2 },
             exit = fadeOut(animationSpec = tween(durationMillis = 480)) +
@@ -493,7 +530,7 @@ private fun FastDateScrollbar(
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // Attached date pill shown smoothly while scrubbing
                 AnimatedVisibility(
@@ -517,77 +554,97 @@ private fun FastDateScrollbar(
                     }
                 }
 
-                // Right-edge thumb handle
+                // Generous invisible touch target around the slim right-edge thumb handle.
+                // Keyed on Unit so background list updates mid-drag NEVER cancel gestures or lock the grid.
                 Box(
                     modifier = Modifier
-                        .width(34.dp)
-                        .height(thumbHeightDp)
-                        .shadow(4.dp, RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp))
-                        .clip(RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f))
-                        .border(
-                            width = 1.dp,
-                            color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
-                            shape = RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp)
-                        )
-                        .pointerInput(entries.size, trackHeightPx) {
-                            detectVerticalDragGestures(
-                                onDragStart = {
-                                    isDragging = true
-                                    dragFraction = scrollFraction
-                                    onDraggingChanged(true)
-                                },
-                                onDragEnd = {
-                                    isDragging = false
-                                    onDraggingChanged(false)
-                                },
-                                onDragCancel = {
-                                    isDragging = false
-                                    onDraggingChanged(false)
-                                },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    val next = (dragFraction + dragAmount / trackHeightPx).coerceIn(0f, 1f)
-                                    dragFraction = next
-                                    if (entries.isNotEmpty()) {
-                                        val targetIndex = (next * entries.lastIndex)
+                        .width(touchWidthDp)
+                        .height(touchHeightDp)
+                        .pointerInput(Unit) {
+                            var localDragFraction = 0f
+                            try {
+                                detectVerticalDragGestures(
+                                    onDragStart = {
+                                        if (currentEntries.isEmpty()) return@detectVerticalDragGestures
+                                        localDragFraction = currentScrollFraction
+                                        dragFraction = localDragFraction
+                                        isDragging = true
+                                        currentOnDraggingChanged(true)
+                                    },
+                                    onDragEnd = {
+                                        isDragging = false
+                                        currentOnDraggingChanged(false)
+                                    },
+                                    onDragCancel = {
+                                        isDragging = false
+                                        currentOnDraggingChanged(false)
+                                    },
+                                    onVerticalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        val liveEntries = currentEntries
+                                        if (liveEntries.isEmpty()) return@detectVerticalDragGestures
+                                        val safeTrack = currentTrackHeightPx.coerceAtLeast(1f)
+                                        localDragFraction = (localDragFraction + dragAmount / safeTrack).coerceIn(0f, 1f)
+                                        dragFraction = localDragFraction
+                                        val visibleCount = gridState.layoutInfo.visibleItemsInfo.size
+                                        val maxFirst = (liveEntries.size - visibleCount).coerceAtLeast(1)
+                                        val targetIndex = (localDragFraction * maxFirst)
                                             .roundToInt()
-                                            .coerceIn(0, entries.lastIndex)
-                                        scope.launch {
-                                            gridState.scrollToItem(targetIndex)
-                                        }
+                                            .coerceIn(0, liveEntries.lastIndex)
+                                        scrollRequests.trySend(targetIndex)
                                     }
-                                }
-                            )
+                                )
+                            } finally {
+                                isDragging = false
+                                currentOnDraggingChanged(false)
+                            }
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.UnfoldMore,
-                        contentDescription = "Scroll timeline",
-                        tint = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.size(20.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .width(34.dp)
+                            .height(thumbHeightDp)
+                            .shadow(4.dp, RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp))
+                            .clip(RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.96f))
+                            .border(
+                                width = 1.dp,
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.45f),
+                                shape = RoundedCornerShape(topStart = 23.dp, bottomStart = 23.dp)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.UnfoldMore,
+                            contentDescription = "Scroll timeline",
+                            tint = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun formatEntryDateLabel(entries: List<GridEntry>, index: Int): String {
+private fun formatEntryDateLabel(
+    entries: List<GridEntry>,
+    index: Int,
+    formatter: SimpleDateFormat,
+    tz: TimeZone,
+    todayDay: Long
+): String {
     val entry = entries.getOrNull(index) ?: return ""
     return when (entry) {
         is GridEntry.DateHeader -> entry.label
         is GridEntry.MediaItem -> {
             val ts = entry.media.dateModified
-            val tz = TimeZone.getDefault()
-            val now = System.currentTimeMillis()
-            val todayDay = (now + tz.getOffset(now)) / MILLIS_PER_DAY
             val itemDay = (ts + tz.getOffset(ts)) / MILLIS_PER_DAY
             when (itemDay) {
                 todayDay -> "Today"
                 todayDay - 1L -> "Yesterday"
-                else -> SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date(ts))
+                else -> formatter.format(Date(ts))
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.smartgallery.data.local.dao
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
@@ -12,33 +13,93 @@ import com.smartgallery.data.local.entity.MediaTagEntity
 import com.smartgallery.data.local.entity.PersonClusterEntity
 import kotlinx.coroutines.flow.Flow
 
+/**
+ * Lightweight projection for loading existing rows into memory once at the start of a media scan
+ * without inflating full entity columns or exceeding Android's 2MB CursorWindow.
+ */
+data class ExistingMediaScanRow(
+    @ColumnInfo(name = "file_hash") val fileHash: String,
+    @ColumnInfo(name = "content_hash") val contentHash: String,
+    @ColumnInfo(name = "file_path") val filePath: String,
+    @ColumnInfo(name = "folder_name") val folderName: String,
+    @ColumnInfo(name = "media_store_id") val mediaStoreId: Long?,
+    @ColumnInfo(name = "date_modified") val dateModified: Long,
+    @ColumnInfo(name = "file_size") val fileSize: Long,
+    @ColumnInfo(name = "is_private") val isPrivate: Int,
+    @ColumnInfo(name = "is_trashed") val isTrashed: Int
+)
+
 @Dao
 interface GalleryDao {
 
     // =========================================================================
-    // Chunked paging queries (prevents 2MB CursorWindow IllegalStateException
-    // on large 7,000-100,000+ item galleries)
+    // Keyset-paginated queries (O(N) total scan cost AND safely under 2MB CursorWindow)
     // =========================================================================
+
+    @Query(
+        """
+        SELECT file_hash, content_hash, file_path, folder_name, media_store_id,
+               date_modified, file_size, is_private, is_trashed
+        FROM media_files
+        ORDER BY file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getScanSnapshotFirstPage(limit: Int): List<ExistingMediaScanRow>
+
+    @Query(
+        """
+        SELECT file_hash, content_hash, file_path, folder_name, media_store_id,
+               date_modified, file_size, is_private, is_trashed
+        FROM media_files
+        WHERE file_hash > :lastHash
+        ORDER BY file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getScanSnapshotAfter(lastHash: String, limit: Int): List<ExistingMediaScanRow>
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_private = 0 AND is_trashed = 0
         ORDER BY date_modified DESC, file_hash ASC
-        LIMIT :limit OFFSET :offset
+        LIMIT :limit
         """
     )
-    suspend fun getTimelineMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
+    suspend fun getTimelineMediaFirstPage(limit: Int): List<MediaFileEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_files
+        WHERE is_private = 0 AND is_trashed = 0
+          AND (date_modified < :lastDate OR (date_modified = :lastDate AND file_hash > :lastHash))
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getTimelineMediaAfter(lastDate: Long, lastHash: String, limit: Int): List<MediaFileEntity>
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_private = 0 AND is_trashed = 0 AND folder_name = :folderName
         ORDER BY date_modified DESC, file_hash ASC
-        LIMIT :limit OFFSET :offset
+        LIMIT :limit
         """
     )
-    suspend fun getFolderMediaPage(folderName: String, limit: Int, offset: Int): List<MediaFileEntity>
+    suspend fun getFolderMediaFirstPage(folderName: String, limit: Int): List<MediaFileEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_files
+        WHERE is_private = 0 AND is_trashed = 0 AND folder_name = :folderName
+          AND (date_modified < :lastDate OR (date_modified = :lastDate AND file_hash > :lastHash))
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getFolderMediaAfter(folderName: String, lastDate: Long, lastHash: String, limit: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -61,10 +122,21 @@ interface GalleryDao {
         SELECT * FROM media_files
         WHERE is_private = 0 AND is_trashed = 0 AND is_favorite = 1
         ORDER BY date_modified DESC, file_hash ASC
-        LIMIT :limit OFFSET :offset
+        LIMIT :limit
         """
     )
-    suspend fun getFavoriteMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
+    suspend fun getFavoriteMediaFirstPage(limit: Int): List<MediaFileEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_files
+        WHERE is_private = 0 AND is_trashed = 0 AND is_favorite = 1
+          AND (date_modified < :lastDate OR (date_modified = :lastDate AND file_hash > :lastHash))
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getFavoriteMediaAfter(lastDate: Long, lastHash: String, limit: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -77,34 +149,73 @@ interface GalleryDao {
             OR t.tag_name LIKE '%' || :query || '%'
         )
         ORDER BY m.date_modified DESC, m.file_hash ASC
-        LIMIT :limit OFFSET :offset
+        LIMIT :limit
         """
     )
-    suspend fun searchPublicMediaPage(query: String, limit: Int, offset: Int): List<MediaFileEntity>
+    suspend fun searchPublicMediaFirstPage(query: String, limit: Int): List<MediaFileEntity>
+
+    @Query(
+        """
+        SELECT DISTINCT m.* FROM media_files m
+        LEFT JOIN media_tags t ON m.file_hash = t.file_hash
+        WHERE m.is_private = 0 AND m.is_trashed = 0
+        AND (
+            m.file_path LIKE '%' || :query || '%'
+            OR m.folder_name LIKE '%' || :query || '%'
+            OR t.tag_name LIKE '%' || :query || '%'
+        )
+        AND (m.date_modified < :lastDate OR (m.date_modified = :lastDate AND m.file_hash > :lastHash))
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchPublicMediaAfter(query: String, lastDate: Long, lastHash: String, limit: Int): List<MediaFileEntity>
 
     // =========================================================================
-    // FR-1.4: Two-Stage Trash Bin (chunked reads, embeddings preserved)
+    // FR-1.4: Two-Stage Trash Bin (keyset-paginated reads, embeddings preserved)
     // =========================================================================
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_trashed = 1 AND is_private = 0
-        ORDER BY trashed_at DESC, file_hash ASC
-        LIMIT :limit OFFSET :offset
+        ORDER BY COALESCE(trashed_at, 0) DESC, file_hash ASC
+        LIMIT :limit
         """
     )
-    suspend fun getTrashedMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
+    suspend fun getTrashedMediaFirstPage(limit: Int): List<MediaFileEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_files
+        WHERE is_trashed = 1 AND is_private = 0
+          AND (COALESCE(trashed_at, 0) < :lastTrashedAt OR (COALESCE(trashed_at, 0) = :lastTrashedAt AND file_hash > :lastHash))
+        ORDER BY COALESCE(trashed_at, 0) DESC, file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getTrashedMediaAfter(lastTrashedAt: Long, lastHash: String, limit: Int): List<MediaFileEntity>
 
     @Query(
         """
         SELECT * FROM media_files
         WHERE is_trashed = 1
-        ORDER BY trashed_at DESC, file_hash ASC
-        LIMIT :limit OFFSET :offset
+        ORDER BY COALESCE(trashed_at, 0) DESC, file_hash ASC
+        LIMIT :limit
         """
     )
-    suspend fun getAllTrashedMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
+    suspend fun getAllTrashedMediaFirstPage(limit: Int): List<MediaFileEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_files
+        WHERE is_trashed = 1
+          AND (COALESCE(trashed_at, 0) < :lastTrashedAt OR (COALESCE(trashed_at, 0) = :lastTrashedAt AND file_hash > :lastHash))
+        ORDER BY COALESCE(trashed_at, 0) DESC, file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getAllTrashedMediaAfter(lastTrashedAt: Long, lastHash: String, limit: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -167,7 +278,7 @@ interface GalleryDao {
     suspend fun deletePermanentlyByHashes(fileHashes: List<String>)
 
     // =========================================================================
-    // FR-1.5: Biometric Private Vault (.nomedia, chunked reads)
+    // FR-1.5: Biometric Private Vault (.nomedia, keyset-paginated reads)
     // =========================================================================
 
     @Query(
@@ -175,10 +286,21 @@ interface GalleryDao {
         SELECT * FROM media_files
         WHERE is_private = 1 AND is_trashed = 0
         ORDER BY date_modified DESC, file_hash ASC
-        LIMIT :limit OFFSET :offset
+        LIMIT :limit
         """
     )
-    suspend fun getVaultMediaPage(limit: Int, offset: Int): List<MediaFileEntity>
+    suspend fun getVaultMediaFirstPage(limit: Int): List<MediaFileEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_files
+        WHERE is_private = 1 AND is_trashed = 0
+          AND (date_modified < :lastDate OR (date_modified = :lastDate AND file_hash > :lastHash))
+        ORDER BY date_modified DESC, file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getVaultMediaAfter(lastDate: Long, lastHash: String, limit: Int): List<MediaFileEntity>
 
     @Query(
         """
@@ -226,6 +348,9 @@ interface GalleryDao {
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMediaIgnore(media: MediaFileEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertMediaBatchIgnore(media: List<MediaFileEntity>): List<Long>
 
     @Query(
         """

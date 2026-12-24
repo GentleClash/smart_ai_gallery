@@ -3,6 +3,7 @@ package com.smartgallery.data.repository
 import android.content.ContentUris
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.exifinterface.media.ExifInterface
@@ -13,19 +14,30 @@ import com.smartgallery.core.media.MotionPhotoHelper
 import com.smartgallery.core.storage.TrashManager
 import com.smartgallery.core.storage.TrashOperationResult
 import com.smartgallery.data.local.SmartGalleryDatabase
+import com.smartgallery.data.local.dao.ExistingMediaScanRow
 import com.smartgallery.data.local.dao.GalleryDao
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.IndexStatusBitmask
 import com.smartgallery.data.local.entity.MediaFileEntity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
 
 class GalleryRepository(
     private val context: Context,
@@ -36,96 +48,383 @@ class GalleryRepository(
 
     private companion object {
         const val DB_PAGE_SIZE = 400
+        const val SNAPSHOT_PAGE_SIZE = 1000
+        const val FIRST_SCAN_BATCH_SIZE = 100
+        const val SCAN_BATCH_SIZE = 400
+        const val SCAN_FLOW_THROTTLE_MS = 1000L
+        const val HASH_SCRATCH_BUFFER_BYTES = 128 * 1024 + Long.SIZE_BYTES
     }
 
-    private val mediaTableInvalidation: Flow<Set<String>> =
-        database.invalidationTracker.createFlow("media_files", emitInitialState = true).conflate()
+    private data class ScannedCursorEntry(
+        val mediaStoreId: Long,
+        val filePath: String,
+        val folderName: String,
+        val mimeType: String,
+        val width: Int,
+        val height: Int,
+        val dateModified: Long,
+        val fileSize: Long,
+        val cursorOrientationDeg: Int?
+    )
 
-    private val mediaAndTagsInvalidation: Flow<Set<String>> =
-        database.invalidationTracker.createFlow("media_files", "media_tags", emitInitialState = true).conflate()
+    private data class PendingMetadataUpdate(
+        val fileHash: String,
+        val filePath: String,
+        val folderName: String,
+        val mediaStoreId: Long,
+        val dateModified: Long,
+        val isPrivate: Int
+    )
 
-    val timelineMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
-        dao.getTimelineMediaPage(limit, offset)
-    }
+    private data class ProcessedNewFile(
+        val entry: ScannedCursorEntry,
+        val contentHash: String,
+        val exifOrientation: Int,
+        val isMotionPhoto: Boolean
+    )
 
-    val folders: Flow<List<FolderSummary>> = dao.observeFolders()
+    private val scanMutex = Mutex()
+    private val isScanActive = MutableStateFlow(false)
+    private val scanCompletedSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
 
-    val favoriteMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
-        dao.getFavoriteMediaPage(limit, offset)
-    }
+    private val mediaTableInvalidation: Flow<Any> =
+        merge(
+            database.invalidationTracker.createFlow("media_files", emitInitialState = true),
+            scanCompletedSignal
+        ).conflate()
 
-    val trashedMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
-        dao.getTrashedMediaPage(limit, offset)
-    }
+    private val mediaAndTagsInvalidation: Flow<Any> =
+        merge(
+            database.invalidationTracker.createFlow("media_files", "media_tags", emitInitialState = true),
+            scanCompletedSignal
+        ).conflate()
 
-    val allTrashedMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
-        dao.getAllTrashedMediaPage(limit, offset)
-    }
+    val timelineMedia: Flow<List<MediaFileEntity>> = observeKeysetChunked(
+        invalidationFlow = mediaTableInvalidation,
+        firstPage = { dao.getTimelineMediaFirstPage(DB_PAGE_SIZE) },
+        nextPage = { last -> dao.getTimelineMediaAfter(last.dateModified, last.fileHash, DB_PAGE_SIZE) }
+    )
 
-    val vaultMedia: Flow<List<MediaFileEntity>> = observeChunked(mediaTableInvalidation) { limit, offset ->
-        dao.getVaultMediaPage(limit, offset)
-    }
+    val folders: Flow<List<FolderSummary>> = dao.observeFolders().conflate()
 
-    fun observeFolderMedia(folderName: String): Flow<List<MediaFileEntity>> =
-        observeChunked(mediaTableInvalidation) { limit, offset ->
-            dao.getFolderMediaPage(folderName, limit, offset)
-        }
+    val favoriteMedia: Flow<List<MediaFileEntity>> = observeKeysetChunked(
+        invalidationFlow = mediaTableInvalidation,
+        firstPage = { dao.getFavoriteMediaFirstPage(DB_PAGE_SIZE) },
+        nextPage = { last -> dao.getFavoriteMediaAfter(last.dateModified, last.fileHash, DB_PAGE_SIZE) }
+    )
 
-    fun searchPublicMedia(query: String): Flow<List<MediaFileEntity>> =
-        observeChunked(mediaAndTagsInvalidation) { limit, offset ->
-            dao.searchPublicMediaPage(query, limit, offset)
-        }
+    val trashedMedia: Flow<List<MediaFileEntity>> = observeKeysetChunked(
+        invalidationFlow = mediaTableInvalidation,
+        firstPage = { dao.getTrashedMediaFirstPage(DB_PAGE_SIZE) },
+        nextPage = { last -> dao.getTrashedMediaAfter(last.trashedAt ?: 0L, last.fileHash, DB_PAGE_SIZE) }
+    )
+
+    val allTrashedMedia: Flow<List<MediaFileEntity>> = observeKeysetChunked(
+        invalidationFlow = mediaTableInvalidation,
+        firstPage = { dao.getAllTrashedMediaFirstPage(DB_PAGE_SIZE) },
+        nextPage = { last -> dao.getAllTrashedMediaAfter(last.trashedAt ?: 0L, last.fileHash, DB_PAGE_SIZE) }
+    )
+
+    val vaultMedia: Flow<List<MediaFileEntity>> = observeKeysetChunked(
+        invalidationFlow = mediaTableInvalidation,
+        firstPage = { dao.getVaultMediaFirstPage(DB_PAGE_SIZE) },
+        nextPage = { last -> dao.getVaultMediaAfter(last.dateModified, last.fileHash, DB_PAGE_SIZE) }
+    )
+
+    fun observeFolderMedia(folderName: String): Flow<List<MediaFileEntity>> = observeKeysetChunked(
+        invalidationFlow = mediaTableInvalidation,
+        firstPage = { dao.getFolderMediaFirstPage(folderName, DB_PAGE_SIZE) },
+        nextPage = { last -> dao.getFolderMediaAfter(folderName, last.dateModified, last.fileHash, DB_PAGE_SIZE) }
+    )
+
+    fun searchPublicMedia(query: String): Flow<List<MediaFileEntity>> = observeKeysetChunked(
+        invalidationFlow = mediaAndTagsInvalidation,
+        firstPage = { dao.searchPublicMediaFirstPage(query, DB_PAGE_SIZE) },
+        nextPage = { last -> dao.searchPublicMediaAfter(query, last.dateModified, last.fileHash, DB_PAGE_SIZE) }
+    )
 
     /**
-     * Reads all rows in small 400-row CursorWindow-safe chunks inside a single read transaction,
-     * triggered whenever Room invalidates the observed tables.
+     * Reads all rows in CursorWindow-safe 400-row chunks using O(N) keyset pagination inside a
+     * single read transaction. During bulk scans, emissions are throttled to at most once per
+     * second after the initial load (plus an immediate final refresh on completion) to eliminate
+     * read/write lock contention.
      */
-    private fun observeChunked(
-        invalidationFlow: Flow<Set<String>>,
-        loadPage: suspend (limit: Int, offset: Int) -> List<MediaFileEntity>
-    ): Flow<List<MediaFileEntity>> = invalidationFlow
-        .map {
-            database.withTransaction {
-                val all = ArrayList<MediaFileEntity>(DB_PAGE_SIZE)
-                var offset = 0
-                while (true) {
-                    val page = loadPage(DB_PAGE_SIZE, offset)
-                    if (page.isEmpty()) break
-                    all.addAll(page)
-                    if (page.size < DB_PAGE_SIZE) break
-                    offset += DB_PAGE_SIZE
+    private fun observeKeysetChunked(
+        invalidationFlow: Flow<Any>,
+        firstPage: suspend () -> List<MediaFileEntity>,
+        nextPage: suspend (last: MediaFileEntity) -> List<MediaFileEntity>
+    ): Flow<List<MediaFileEntity>> {
+        var lastReadAtMs = 0L
+        return invalidationFlow
+            .map { trigger ->
+                if (isScanActive.value && lastReadAtMs > 0L && trigger !is Unit) {
+                    val elapsed = System.currentTimeMillis() - lastReadAtMs
+                    if (elapsed < SCAN_FLOW_THROTTLE_MS) {
+                        delay(SCAN_FLOW_THROTTLE_MS - elapsed)
+                    }
                 }
-                all
+                val rows = database.withTransaction {
+                    val all = ArrayList<MediaFileEntity>(DB_PAGE_SIZE)
+                    var page = firstPage()
+                    while (page.isNotEmpty()) {
+                        all.addAll(page)
+                        if (page.size < DB_PAGE_SIZE) break
+                        page = nextPage(page.last())
+                    }
+                    all
+                }
+                lastReadAtMs = System.currentTimeMillis()
+                rows
             }
-        }
-        .flowOn(Dispatchers.IO)
+            .flowOn(Dispatchers.IO)
+    }
 
     /**
-     * Scans MediaStore Images & Videos, computes Fast xxHash64 (First 64KB + Middle 64KB + Size),
-     * and upserts into Room:
-     * - Existing path -> updates metadata only.
-     * - Moved/renamed file (old path gone, same contentHash) -> updates path in place (0 AI re-index).
-     * - True duplicate copy (original path still exists on disk) -> inserts unique row so both show up!
+     * Scans MediaStore Images & Videos using a multi-core worker pool (sparing 2 cores for UI):
+     * - Preloads existing DB rows once into HashMaps (zero per-row lookups).
+     * - Skips unchanged existing paths immediately without extra FUSE/disk I/O.
+     * - Computes xxHash64 + first-64KB XMP Motion Photo check in a single RandomAccessFile open
+     *   with reusable per-worker scratch buffers.
+     * - Uses MediaStore cursor orientation on API 29+ and skips ExifInterface for videos/PNG/GIF/BMP.
+     * - Commits inserts & metadata updates in large Room transactions (100 first, then 400).
      */
     suspend fun scanAndSyncMediaStore(): Int = withContext(Dispatchers.IO) {
-        var newFilesCount = 0
-        val projection = arrayOf(
-            MediaStore.MediaColumns._ID,
-            MediaStore.MediaColumns.DATA,
-            MediaStore.MediaColumns.BUCKET_DISPLAY_NAME,
-            MediaStore.MediaColumns.MIME_TYPE,
-            MediaStore.MediaColumns.WIDTH,
-            MediaStore.MediaColumns.HEIGHT,
-            MediaStore.MediaColumns.DATE_MODIFIED,
-            MediaStore.MediaColumns.SIZE
-        )
+        if (!scanMutex.tryLock()) return@withContext 0
+        isScanActive.value = true
+        try {
+            val (existingByPath, existingByContentHash) = loadExistingSnapshot()
+            val cursorEntries = queryMediaStoreEntries()
+            if (cursorEntries.isEmpty()) return@withContext 0
+
+            val pendingUpdates = ArrayList<PendingMetadataUpdate>(64)
+            val newCandidates = ArrayList<ScannedCursorEntry>(cursorEntries.size)
+
+            for (entry in cursorEntries) {
+                val existing = existingByPath[entry.filePath]
+                if (existing != null) {
+                    if (existing.dateModified != entry.dateModified ||
+                        existing.mediaStoreId != entry.mediaStoreId ||
+                        existing.folderName != entry.folderName
+                    ) {
+                        pendingUpdates.add(
+                            PendingMetadataUpdate(
+                                fileHash = existing.fileHash,
+                                filePath = entry.filePath,
+                                folderName = entry.folderName,
+                                mediaStoreId = entry.mediaStoreId,
+                                dateModified = entry.dateModified,
+                                isPrivate = existing.isPrivate
+                            )
+                        )
+                    }
+                } else {
+                    newCandidates.add(entry)
+                }
+            }
+
+            // Flush metadata updates for already-indexed files right away in one transaction
+            if (pendingUpdates.isNotEmpty()) {
+                database.withTransaction {
+                    for (update in pendingUpdates) {
+                        dao.updateMovedFileMetadataOnly(
+                            fileHash = update.fileHash,
+                            filePath = update.filePath,
+                            folderName = update.folderName,
+                            mediaStoreId = update.mediaStoreId,
+                            dateModified = update.dateModified,
+                            isPrivate = update.isPrivate
+                        )
+                    }
+                }
+                pendingUpdates.clear()
+            }
+
+            if (newCandidates.isEmpty()) return@withContext 0
+
+            val cpuCores = Runtime.getRuntime().availableProcessors()
+            val workerCount = (cpuCores - 2).coerceIn(2, 6).coerceAtMost(newCandidates.size)
+            val nextIndex = AtomicInteger(0)
+            val resultsChannel = Channel<ProcessedNewFile>(capacity = 512)
+            var newFilesCount = 0
+
+            coroutineScope {
+                val producerJobs = List(workerCount) {
+                    launch(Dispatchers.IO) {
+                        val scratchBuffer = ByteArray(HASH_SCRATCH_BUFFER_BYTES)
+                        while (true) {
+                            val idx = nextIndex.getAndIncrement()
+                            if (idx >= newCandidates.size) break
+                            val entry = newCandidates[idx]
+                            val processed = inspectCandidateFile(entry, scratchBuffer) ?: continue
+                            resultsChannel.send(processed)
+                        }
+                    }
+                }
+
+                // Close results channel once all worker coroutines finish
+                launch {
+                    producerJobs.forEach { it.join() }
+                    resultsChannel.close()
+                }
+
+                // Single collector owns HashMap mutations & batched Room transactions (lock-free!)
+                val pendingInserts = ArrayList<MediaFileEntity>(SCAN_BATCH_SIZE)
+                var hasFlushedOnce = false
+
+                suspend fun flushBatch() {
+                    if (pendingInserts.isEmpty() && pendingUpdates.isEmpty()) return
+                    database.withTransaction {
+                        for (update in pendingUpdates) {
+                            dao.updateMovedFileMetadataOnly(
+                                fileHash = update.fileHash,
+                                filePath = update.filePath,
+                                folderName = update.folderName,
+                                mediaStoreId = update.mediaStoreId,
+                                dateModified = update.dateModified,
+                                isPrivate = update.isPrivate
+                            )
+                        }
+                        if (pendingInserts.isNotEmpty()) {
+                            val rowIds = dao.insertMediaBatchIgnore(pendingInserts)
+                            for (rowId in rowIds) {
+                                if (rowId != -1L) newFilesCount++
+                            }
+                        }
+                    }
+                    pendingUpdates.clear()
+                    pendingInserts.clear()
+                    hasFlushedOnce = true
+                }
+
+                for (item in resultsChannel) {
+                    val entry = item.entry
+                    val matchesByContent = existingByContentHash[item.contentHash]
+                    val movedOriginalIdx = matchesByContent?.indexOfFirst { candidate ->
+                        candidate.isPrivate == 0 &&
+                            candidate.isTrashed == 0 &&
+                            !File(candidate.filePath).exists()
+                    } ?: -1
+                    val movedOriginal = if (movedOriginalIdx >= 0) matchesByContent?.get(movedOriginalIdx) else null
+
+                    if (movedOriginal != null) {
+                        // Moved or renamed file -> update path in place, keeping AI index & tags!
+                        pendingUpdates.add(
+                            PendingMetadataUpdate(
+                                fileHash = movedOriginal.fileHash,
+                                filePath = entry.filePath,
+                                folderName = entry.folderName,
+                                mediaStoreId = entry.mediaStoreId,
+                                dateModified = entry.dateModified,
+                                isPrivate = movedOriginal.isPrivate
+                            )
+                        )
+                        val updatedRow = movedOriginal.copy(
+                            filePath = entry.filePath,
+                            folderName = entry.folderName,
+                            mediaStoreId = entry.mediaStoreId,
+                            dateModified = entry.dateModified
+                        )
+                        matchesByContent!![movedOriginalIdx] = updatedRow
+                        existingByPath[entry.filePath] = updatedRow
+                    } else {
+                        val hasExactContentKey = matchesByContent?.any { it.fileHash == item.contentHash } == true
+                        val rowKey = if (hasExactContentKey) {
+                            deriveCopyRowKey(item.contentHash, entry.filePath)
+                        } else {
+                            item.contentHash
+                        }
+                        val entity = MediaFileEntity(
+                            fileHash = rowKey,
+                            contentHash = item.contentHash,
+                            mediaStoreId = entry.mediaStoreId,
+                            filePath = entry.filePath,
+                            folderName = entry.folderName,
+                            mimeType = entry.mimeType,
+                            width = entry.width,
+                            height = entry.height,
+                            exifOrientation = item.exifOrientation,
+                            dateModified = entry.dateModified,
+                            isPrivate = 0,
+                            isTrashed = 0,
+                            fileSize = entry.fileSize,
+                            isMotionPhoto = if (item.isMotionPhoto) 1 else 0
+                        )
+                        pendingInserts.add(entity)
+                        val snapshotRow = ExistingMediaScanRow(
+                            fileHash = rowKey,
+                            contentHash = item.contentHash,
+                            filePath = entry.filePath,
+                            folderName = entry.folderName,
+                            mediaStoreId = entry.mediaStoreId,
+                            dateModified = entry.dateModified,
+                            fileSize = entry.fileSize,
+                            isPrivate = 0,
+                            isTrashed = 0
+                        )
+                        existingByPath[entry.filePath] = snapshotRow
+                        existingByContentHash.getOrPut(item.contentHash) { ArrayList(2) }.add(snapshotRow)
+                    }
+
+                    val targetBatch = if (hasFlushedOnce) SCAN_BATCH_SIZE else FIRST_SCAN_BATCH_SIZE
+                    if (pendingInserts.size + pendingUpdates.size >= targetBatch) {
+                        flushBatch()
+                    }
+                }
+
+                flushBatch()
+            }
+
+            newFilesCount
+        } finally {
+            isScanActive.value = false
+            scanCompletedSignal.tryEmit(Unit)
+            scanMutex.unlock()
+        }
+    }
+
+    private suspend fun loadExistingSnapshot(): Pair<HashMap<String, ExistingMediaScanRow>, HashMap<String, MutableList<ExistingMediaScanRow>>> {
+        val byPath = HashMap<String, ExistingMediaScanRow>(1024)
+        val byContentHash = HashMap<String, MutableList<ExistingMediaScanRow>>(1024)
+        database.withTransaction {
+            var page = dao.getScanSnapshotFirstPage(SNAPSHOT_PAGE_SIZE)
+            while (page.isNotEmpty()) {
+                for (row in page) {
+                    byPath[row.filePath] = row
+                    val canonicalHash = row.contentHash.ifEmpty { row.fileHash }
+                    byContentHash.getOrPut(canonicalHash) { ArrayList(1) }.add(row)
+                }
+                if (page.size < SNAPSHOT_PAGE_SIZE) break
+                page = dao.getScanSnapshotAfter(page.last().fileHash, SNAPSHOT_PAGE_SIZE)
+            }
+        }
+        return byPath to byContentHash
+    }
+
+    private fun queryMediaStoreEntries(): List<ScannedCursorEntry> {
+        val results = ArrayList<ScannedCursorEntry>(2048)
+        val hasCommonOrientationCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
 
         val collections = listOf(
-            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
-            MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI to true,
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI to false
         )
 
-        for (collectionUri in collections) {
+        for ((collectionUri, isImageCollection) in collections) {
+            val includeOrientation = hasCommonOrientationCol || isImageCollection
+            val projection = buildList {
+                add(MediaStore.MediaColumns._ID)
+                add(MediaStore.MediaColumns.DATA)
+                add(MediaStore.MediaColumns.BUCKET_DISPLAY_NAME)
+                add(MediaStore.MediaColumns.MIME_TYPE)
+                add(MediaStore.MediaColumns.WIDTH)
+                add(MediaStore.MediaColumns.HEIGHT)
+                add(MediaStore.MediaColumns.DATE_MODIFIED)
+                add(MediaStore.MediaColumns.SIZE)
+                if (includeOrientation) {
+                    add(MediaStore.MediaColumns.ORIENTATION)
+                }
+            }.toTypedArray()
+
             runCatching {
                 context.contentResolver.query(
                     collectionUri,
@@ -142,91 +441,103 @@ class GalleryRepository(
                     val heightCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.HEIGHT)
                     val dateCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DATE_MODIFIED)
                     val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.SIZE)
+                    val orientationCol = if (includeOrientation) {
+                        cursor.getColumnIndex(MediaStore.MediaColumns.ORIENTATION)
+                    } else {
+                        -1
+                    }
 
                     while (cursor.moveToNext()) {
                         val filePath = cursor.getString(dataCol) ?: continue
-                        val file = File(filePath)
-                        if (!file.exists() || file.name.startsWith(".")) continue
+                        val fileName = filePath.substringAfterLast('/')
+                        if (fileName.isEmpty() || fileName.startsWith(".")) continue
 
-                        val mediaStoreId = cursor.getLong(idCol)
-                        val folderName = cursor.getString(bucketCol) ?: file.parentFile?.name ?: "Internal"
-                        val mimeType = cursor.getString(mimeCol) ?: "image/jpeg"
-                        val width = cursor.getInt(widthCol).coerceAtLeast(1)
-                        val height = cursor.getInt(heightCol).coerceAtLeast(1)
-                        val dateModified = cursor.getLong(dateCol) * 1000L
-                        val fileSize = cursor.getLong(sizeCol)
-
-                        val existingByPath = dao.getMediaByPath(filePath)
-                        if (existingByPath != null) {
-                            if (existingByPath.dateModified != dateModified ||
-                                existingByPath.mediaStoreId != mediaStoreId ||
-                                existingByPath.folderName != folderName
-                            ) {
-                                dao.updateMovedFileMetadataOnly(
-                                    fileHash = existingByPath.fileHash,
-                                    filePath = filePath,
-                                    folderName = folderName,
-                                    mediaStoreId = mediaStoreId,
-                                    dateModified = dateModified,
-                                    isPrivate = existingByPath.isPrivate
-                                )
-                            }
-                            continue
-                        }
-
-                        val contentHash = XxHash64.computeFastFileHash(file)
-                        val exifOrientation = readExifOrientationSafe(file)
-                        val isMotion = !mimeType.startsWith("video/") && MotionPhotoHelper.isMotionPhoto(file)
-
-                        val matchesByContent = dao.getMediaByContentHash(contentHash)
-                        val movedOriginal = matchesByContent.firstOrNull { candidate ->
-                            candidate.isPrivate == 0 &&
-                                candidate.isTrashed == 0 &&
-                                !File(candidate.filePath).exists()
-                        }
-
-                        if (movedOriginal != null) {
-                            // Moved or renamed file -> update path in place, keeping AI index & tags!
-                            dao.updateMovedFileMetadataOnly(
-                                fileHash = movedOriginal.fileHash,
-                                filePath = filePath,
-                                folderName = folderName,
-                                mediaStoreId = mediaStoreId,
-                                dateModified = dateModified,
-                                isPrivate = movedOriginal.isPrivate
-                            )
+                        val parentName = filePath.substringBeforeLast('/', "").substringAfterLast('/')
+                        val folderName = cursor.getString(bucketCol)
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: parentName.ifEmpty { "Internal" }
+                        val defaultMime = if (isImageCollection) "image/jpeg" else "video/mp4"
+                        val orientationDeg = if (orientationCol >= 0 && !cursor.isNull(orientationCol)) {
+                            cursor.getInt(orientationCol)
                         } else {
-                            // New file or genuine duplicate copy whose original still exists on disk
-                            val rowKey = if (matchesByContent.any { it.fileHash == contentHash }) {
-                                deriveCopyRowKey(contentHash, filePath)
-                            } else {
-                                contentHash
-                            }
-                            val entity = MediaFileEntity(
-                                fileHash = rowKey,
-                                contentHash = contentHash,
-                                mediaStoreId = mediaStoreId,
+                            null
+                        }
+
+                        results.add(
+                            ScannedCursorEntry(
+                                mediaStoreId = cursor.getLong(idCol),
                                 filePath = filePath,
                                 folderName = folderName,
-                                mimeType = mimeType,
-                                width = width,
-                                height = height,
-                                exifOrientation = exifOrientation,
-                                dateModified = dateModified,
-                                isPrivate = 0,
-                                isTrashed = 0,
-                                fileSize = fileSize,
-                                isMotionPhoto = if (isMotion) 1 else 0
+                                mimeType = cursor.getString(mimeCol) ?: defaultMime,
+                                width = cursor.getInt(widthCol).coerceAtLeast(1),
+                                height = cursor.getInt(heightCol).coerceAtLeast(1),
+                                dateModified = cursor.getLong(dateCol) * 1000L,
+                                fileSize = cursor.getLong(sizeCol),
+                                cursorOrientationDeg = orientationDeg
                             )
-                            if (dao.insertMediaIgnore(entity) != -1L) {
-                                newFilesCount++
-                            }
-                        }
+                        )
                     }
                 }
             }
         }
-        newFilesCount
+        return results
+    }
+
+    private fun inspectCandidateFile(
+        entry: ScannedCursorEntry,
+        scratchBuffer: ByteArray
+    ): ProcessedNewFile? {
+        val file = File(entry.filePath)
+        if (!file.exists()) return null
+
+        val mimeLower = entry.mimeType.lowercase(Locale.US)
+        val shouldCheckMotionPhoto = mimeLower == "image/jpeg" ||
+            mimeLower == "image/jpg" ||
+            mimeLower == "image/heic" ||
+            mimeLower == "image/heif"
+
+        var isMotion = false
+        val actualFileLength = if (entry.fileSize > 0L) entry.fileSize else file.length()
+        val contentHash = XxHash64.computeFastFileHashWithHeader(
+            file = file,
+            scratchBuffer = scratchBuffer,
+            onHeader = if (shouldCheckMotionPhoto) {
+                { header, len ->
+                    isMotion = MotionPhotoHelper.isMotionPhotoHeaderBytes(header, len, actualFileLength)
+                }
+            } else {
+                null
+            }
+        )
+
+        val exifOrientation = when {
+            entry.cursorOrientationDeg != null -> degreesToExifOrientation(entry.cursorOrientationDeg)
+            shouldReadExifFallback(mimeLower) -> readExifOrientationSafe(file)
+            else -> ExifInterface.ORIENTATION_NORMAL
+        }
+
+        return ProcessedNewFile(
+            entry = entry,
+            contentHash = contentHash,
+            exifOrientation = exifOrientation,
+            isMotionPhoto = isMotion
+        )
+    }
+
+    private fun degreesToExifOrientation(degrees: Int): Int = when (((degrees % 360) + 360) % 360) {
+        90 -> ExifInterface.ORIENTATION_ROTATE_90
+        180 -> ExifInterface.ORIENTATION_ROTATE_180
+        270 -> ExifInterface.ORIENTATION_ROTATE_270
+        else -> ExifInterface.ORIENTATION_NORMAL
+    }
+
+    private fun shouldReadExifFallback(mimeLower: String): Boolean {
+        return mimeLower == "image/jpeg" ||
+            mimeLower == "image/jpg" ||
+            mimeLower == "image/heic" ||
+            mimeLower == "image/heif" ||
+            mimeLower == "image/webp" ||
+            mimeLower == "image/avif"
     }
 
     // =========================================================================
