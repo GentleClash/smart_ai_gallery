@@ -3,6 +3,7 @@ name: Build Android APK
 on:
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
     paths-ignore:
       - '**.md'
   pull_request:
@@ -10,6 +11,9 @@ on:
     paths-ignore:
       - '**.md'
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build-apk:
@@ -36,11 +40,15 @@ jobs:
           gradle-version: '9.3.1'
 
       - name: Decode optional release keystore
+        id: decode_keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
             echo "$KEYSTORE_BASE64" | base64 -d > "${{ github.workspace }}/smart-ai-gallery-release.jks"
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build Optimized arm64-v8a Release APK
@@ -61,3 +69,17 @@ jobs:
           name: smart-ai-gallery-arm64-apk
           path: app/build/outputs/apk/release/app-release.apk
           retention-days: 30
+
+      - name: Attach APK to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v') && steps.decode_keystore.outputs.has_keystore == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          ASSET_NAME="smart-ai-gallery-${TAG}-arm64-v8a.apk"
+          cp app/build/outputs/apk/release/app-release.apk "$ASSET_NAME"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ASSET_NAME" --clobber
+          else
+            gh release create "$TAG" "$ASSET_NAME" --title "$TAG" --generate-notes
+          fi
