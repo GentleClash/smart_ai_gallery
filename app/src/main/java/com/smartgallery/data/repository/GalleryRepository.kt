@@ -1060,6 +1060,64 @@ class GalleryRepository(
             }
         }
 
+    /**
+     * Lazily removes stale Room DB rows ONLY after verifying the underlying file is genuinely
+     * gone from disk (or removed from MediaStore when all-files access isn't granted).
+     * Never deletes files on disk, and never touches Private Vault or Trash rows.
+     */
+    suspend fun pruneMissingDbEntries(fileHashes: Collection<String>): List<String> =
+        withContext(Dispatchers.IO) {
+            if (fileHashes.isEmpty()) return@withContext emptyList()
+            val storageMounted = Environment.getExternalStorageState() == Environment.MEDIA_MOUNTED
+            val hasAllFiles = SystemIntentHandler.hasAllFilesAccess()
+            val confirmedMissing = ArrayList<String>(fileHashes.size)
+
+            for (hash in fileHashes.distinct()) {
+                val media = dao.getMediaByHash(hash) ?: continue
+                if (media.isPrivate != 0 || media.isTrashed != 0) continue
+                if (media.filePath.isBlank()) continue
+
+                val isPrimaryStorage = media.filePath.startsWith("/storage/emulated/")
+                val verifiedGone = when {
+                    isPrimaryStorage && storageMounted && hasAllFiles -> {
+                        !File(media.filePath).exists()
+                    }
+                    media.mediaStoreId != null -> {
+                        !mediaStoreEntryExists(media.mediaStoreId, media.mimeType)
+                    }
+                    else -> false
+                }
+                if (verifiedGone) {
+                    confirmedMissing.add(hash)
+                }
+            }
+
+            if (confirmedMissing.isNotEmpty()) {
+                database.withTransaction {
+                    confirmedMissing.chunked(400).forEach { chunk ->
+                        dao.deletePermanentlyByHashes(chunk)
+                    }
+                }
+            }
+            confirmedMissing
+        }
+
+    private fun mediaStoreEntryExists(mediaStoreId: Long, mimeType: String): Boolean {
+        val uri = ContentUris.withAppendedId(
+            SystemIntentHandler.mediaStoreCollectionUri(mimeType),
+            mediaStoreId
+        )
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns._ID),
+                null,
+                null,
+                null
+            )?.use { cursor -> cursor.moveToFirst() } ?: false
+        }.getOrDefault(true) // Assume present on query error to prevent false pruning
+    }
+
     private fun deriveCopyRowKey(contentHash: String, filePath: String): String {
         return XxHash64.formatHex(XxHash64.hashBytes("$contentHash:$filePath".encodeToByteArray()))
     }

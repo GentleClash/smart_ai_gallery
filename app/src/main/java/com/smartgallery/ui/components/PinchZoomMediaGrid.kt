@@ -125,6 +125,7 @@ fun PinchZoomMediaGrid(
     selectedHashes: Set<String> = emptySet(),
     selectionMode: Boolean = selectedHashes.isNotEmpty(),
     onSelectionChanged: ((Set<String>) -> Unit)? = null,
+    onMediaLoadError: ((MediaFileEntity) -> Unit)? = null,
     emptyTitle: String = "No photos or videos yet",
     emptySubtitle: String = "Your media will appear here once storage access is granted."
 ) {
@@ -142,6 +143,7 @@ fun PinchZoomMediaGrid(
     val currentSelectedHashes by rememberUpdatedState(selectedHashes)
     val currentSelectionMode by rememberUpdatedState(selectionMode)
     val currentOnSelectionChanged by rememberUpdatedState(onSelectionChanged)
+    val currentOnMediaLoadError by rememberUpdatedState(onMediaLoadError)
 
     var isDragSelecting by remember { mutableStateOf(false) }
     var isDraggingScrollbar by remember { mutableStateOf(false) }
@@ -388,6 +390,11 @@ fun PinchZoomMediaGrid(
                                         } else {
                                             currentOnMediaClick(entry.media)
                                         }
+                                    },
+                                    onLoadError = if (currentOnMediaLoadError != null) {
+                                        { currentOnMediaLoadError?.invoke(entry.media) }
+                                    } else {
+                                        null
                                     }
                                 )
                             }
@@ -715,7 +722,8 @@ private fun MediaGridCell(
     isHighlighted: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLoadError: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val isVideo = media.mimeType.startsWith("video/", ignoreCase = true)
@@ -761,6 +769,11 @@ private fun MediaGridCell(
                 model = imageRequest,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                onError = if (onLoadError != null) {
+                    { onLoadError() }
+                } else {
+                    null
+                },
                 modifier = Modifier.fillMaxSize()
             )
         }

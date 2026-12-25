@@ -4,11 +4,11 @@ A fast, local-first Android gallery app built with Kotlin and Jetpack Compose, d
 
 ## Status
 
-**Current release:** [`v0.1.1`](https://github.com/GentleClash/smart_ai_gallery/releases/latest) — Module 1 (Core Gallery & File Management). On-device AI features are planned next.
+**Current release:** [`v0.1.2`](https://github.com/GentleClash/smart_ai_gallery/releases/latest) — Module 1 (Core Gallery & File Management). On-device AI features are planned next.
 
-## Highlights (`v0.1.1`)
+## Highlights (`v0.1.2`)
 
-- **Fast local gallery** — Multi-core `MediaStore` sync with keyset-paginated Room queries, date-grouped timeline, Albums, Favorites, and Library tabs.
+- **Fast local gallery** — Multi-core `MediaStore` sync with keyset-paginated Room queries, date-grouped timeline, Albums, Favorites, and Library tabs, plus lazy cleanup of stale thumbnails when files are moved or deleted outside the app.
 - **Smooth browsing** — Pinch-to-zoom grid (2–6 columns), auto-hiding fast scrollbar with date pill, tap-active-tab scroll-to-top, and scroll-position retention when closing the viewer.
 - **Multi-select & file actions** — Long-press + glide range selection, anchored Home `Select all` (up to 100 items from selection) with deselect prompt, move/copy/rename/duplicate, and 30-day Trash with confirmation prompts.
 - **Viewer & media formats** — Swipeable deep-zoom viewer (`SubsamplingScaleImageView`), dynamic zoom for small/low-res images, O(1) Motion Photo detection & playback (XMP v1/v2 + SEF `MotionPhoto_Data`), and hardware-decoded video playback with double-tap seek.

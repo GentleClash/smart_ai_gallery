@@ -14,6 +14,8 @@ import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
 import com.smartgallery.data.repository.GalleryRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -80,6 +82,10 @@ class GalleryViewModel(
 
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
+
+    private val pendingPruneHashes = LinkedHashSet<String>()
+    private val checkedMissingHashes = HashSet<String>()
+    private var pruneBatchJob: Job? = null
 
     val timelineMedia: StateFlow<List<MediaFileEntity>> = _uiState
         .map { it.searchQuery }
@@ -803,6 +809,9 @@ class GalleryViewModel(
 
     fun syncMediaStore() {
         if (_uiState.value.isScanning) return
+        synchronized(pendingPruneHashes) {
+            checkedMissingHashes.clear()
+        }
         viewModelScope.launch {
             _uiState.update { it.copy(isScanning = true) }
             val added = repository.scanAndSyncMediaStore()
@@ -815,6 +824,54 @@ class GalleryViewModel(
                         it.statusBannerMessage
                     }
                 )
+            }
+        }
+    }
+
+    /**
+     * Option 2 lazy pruning: batches thumbnail/viewer load failures over 250ms,
+     * verifies each file is genuinely missing on disk (or removed from MediaStore),
+     * and deletes only the stale Room DB rows in a single transaction.
+     */
+    fun reportMissingMedia(fileHash: String) {
+        if (fileHash.isBlank()) return
+        synchronized(pendingPruneHashes) {
+            if (!checkedMissingHashes.add(fileHash)) return
+            pendingPruneHashes.add(fileHash)
+            if (pruneBatchJob?.isActive == true) return
+            pruneBatchJob = viewModelScope.launch {
+                while (true) {
+                    delay(250L)
+                    val batch = synchronized(pendingPruneHashes) {
+                        if (pendingPruneHashes.isEmpty()) {
+                            pruneBatchJob = null
+                            return@launch
+                        }
+                        pendingPruneHashes.toList().also { pendingPruneHashes.clear() }
+                    }
+                    val removed = repository.pruneMissingDbEntries(batch)
+                    if (removed.isNotEmpty()) {
+                        val removedSet = removed.toSet()
+                        _uiState.update { state ->
+                            val remainingViewerList = state.activeViewerList.filterNot { it.fileHash in removedSet }
+                            val activeRemoved = state.activeViewerMedia?.fileHash in removedSet
+                            state.copy(
+                                selectedHashes = state.selectedHashes - removedSet,
+                                activeViewerList = remainingViewerList,
+                                activeViewerMedia = if (activeRemoved) {
+                                    remainingViewerList.firstOrNull()
+                                } else {
+                                    state.activeViewerMedia
+                                },
+                                activeViewerSource = if (activeRemoved && remainingViewerList.isEmpty()) {
+                                    null
+                                } else {
+                                    state.activeViewerSource
+                                }
+                            )
+                        }
+                    }
+                }
             }
         }
     }

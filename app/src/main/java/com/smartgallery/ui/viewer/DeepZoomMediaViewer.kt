@@ -153,7 +153,8 @@ fun DeepZoomMediaViewer(
     onRename: (MediaFileEntity, String) -> Unit,
     onMoveToVault: (MediaFileEntity) -> Unit,
     onRestoreFromVault: (MediaFileEntity) -> Unit,
-    onMoveToTrash: (MediaFileEntity) -> Unit
+    onMoveToTrash: (MediaFileEntity) -> Unit,
+    onMissingMedia: ((MediaFileEntity) -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
@@ -216,7 +217,8 @@ fun DeepZoomMediaViewer(
                 },
                 onMotionPhotoStatus = { msg ->
                     if (isCurrentPage) motionPhotoStatus = msg
-                }
+                },
+                onMissingMedia = onMissingMedia
             )
         }
 
@@ -855,7 +857,8 @@ private fun MediaPageSurface(
     playMotionPhoto: Boolean,
     onTapToggleChrome: () -> Unit,
     onVideoStateChanged: (VideoPlaybackUiState?) -> Unit,
-    onMotionPhotoStatus: (String?) -> Unit
+    onMotionPhotoStatus: (String?) -> Unit,
+    onMissingMedia: ((MediaFileEntity) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val file = remember(media.filePath) { File(media.filePath) }
@@ -920,6 +923,11 @@ private fun MediaPageSurface(
             }
 
             else -> {
+                LaunchedEffect(media.fileHash) {
+                    if (media.isPrivate == 0 && media.isTrashed == 0) {
+                        onMissingMedia?.invoke(media)
+                    }
+                }
                 Column(
                     modifier = Modifier
                         .align(Alignment.Center)

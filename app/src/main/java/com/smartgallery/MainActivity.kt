@@ -663,6 +663,7 @@ fun SmartGalleryApp(
                             groupByDate = true,
                             selectedHashes = uiState.selectedHashes,
                             onSelectionChanged = { viewModel.setSelectedHashes(it) },
+                            onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
                             emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
                             emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
                                 "Try a different filename or album name."
@@ -693,6 +694,7 @@ fun SmartGalleryApp(
                                 gridState = folderGridState,
                                 selectedHashes = uiState.selectedHashes,
                                 onSelectionChanged = { viewModel.setSelectedHashes(it) },
+                                onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
                                 emptyTitle = "This album is empty",
                                 emptySubtitle = "Photos and videos you add to $selectedFolder will appear here."
                             )
@@ -709,6 +711,7 @@ fun SmartGalleryApp(
                             gridState = favoritesGridState,
                             selectedHashes = uiState.selectedHashes,
                             onSelectionChanged = { viewModel.setSelectedHashes(it) },
+                            onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
                             emptyTitle = "No favorites yet",
                             emptySubtitle = "Tap the heart icon while viewing a photo to save it here."
                         )
@@ -835,7 +838,8 @@ fun SmartGalleryApp(
                 onRename = { target, newName -> viewModel.renameFile(target.fileHash, newName) },
                 onMoveToVault = { target -> viewModel.moveMediaToVault(target.fileHash) },
                 onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
-                onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) }
+                onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) },
+                onMissingMedia = { target -> viewModel.reportMissingMedia(target.fileHash) }
             )
         }
 
