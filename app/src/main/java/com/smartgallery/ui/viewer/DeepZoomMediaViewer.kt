@@ -106,10 +106,16 @@ import androidx.media3.ui.PlayerView
 import coil3.compose.AsyncImage
 import com.davemorrissey.labs.subscaleview.ImageSource
 import com.davemorrissey.labs.subscaleview.SubsamplingScaleImageView
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.smartgallery.core.intent.SystemIntentHandler
 import com.smartgallery.core.media.MotionPhotoHelper
+import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.MediaFileEntity
+import com.smartgallery.ui.components.LiquidGlassContainer
+import com.smartgallery.ui.components.isLightGlassSurface
+import com.smartgallery.ui.components.resolveEffectiveGlassQuality
 import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
@@ -154,7 +160,8 @@ fun DeepZoomMediaViewer(
     onMoveToVault: (MediaFileEntity) -> Unit,
     onRestoreFromVault: (MediaFileEntity) -> Unit,
     onMoveToTrash: (MediaFileEntity) -> Unit,
-    onMissingMedia: ((MediaFileEntity) -> Unit)? = null
+    onMissingMedia: ((MediaFileEntity) -> Unit)? = null,
+    liquidGlassConfig: LiquidGlassConfig = LiquidGlassConfig()
 ) {
     BackHandler(onBack = onBack)
 
@@ -181,6 +188,14 @@ fun DeepZoomMediaViewer(
         SimpleDateFormat("MMM d, yyyy • h:mm a", Locale.getDefault()).format(Date(media.dateModified))
     }
 
+    val effectiveViewerGlassQuality = resolveEffectiveGlassQuality(
+        context = context,
+        enabled = liquidGlassConfig.enabled && liquidGlassConfig.viewerControlsLiquidGlass,
+        requested = liquidGlassConfig.quality
+    )
+    val viewerGlassActive = effectiveViewerGlassQuality != null
+    val viewerBackdrop = rememberLayerBackdrop()
+
     var chromeVisible by remember { mutableStateOf(true) }
     var playMotionPhoto by remember(media.fileHash) { mutableStateOf(false) }
     var motionPhotoStatus by remember(media.fileHash) { mutableStateOf<String?>(null) }
@@ -202,7 +217,9 @@ fun DeepZoomMediaViewer(
         HorizontalPager(
             state = pagerState,
             beyondViewportPageCount = 1,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .then(if (viewerGlassActive) Modifier.layerBackdrop(viewerBackdrop) else Modifier),
             key = { index -> items[index].fileHash }
         ) { page ->
             val pageMedia = items[page]
@@ -325,10 +342,16 @@ fun DeepZoomMediaViewer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))
-                        )
+                    .then(
+                        if (!viewerGlassActive) {
+                            Modifier.background(
+                                Brush.verticalGradient(
+                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.86f))
+                                )
+                            )
+                        } else {
+                            Modifier
+                        }
                     )
                     .navigationBarsPadding()
             ) {
@@ -337,57 +360,131 @@ fun DeepZoomMediaViewer(
                     VideoControlBar(videoState = videoState)
                 }
 
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 8.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    ViewerActionItem(
-                        icon = Icons.Default.Share,
-                        label = "Share",
-                        onClick = { SystemIntentHandler.shareMedia(context, media) },
+                if (viewerGlassActive) {
+                    val useDarkFg = isLightGlassSurface(liquidGlassConfig, isLightBackdrop = false)
+                    val actionTint = if (useDarkFg) Color(0xFF0F172A) else Color.White
+                    LiquidGlassContainer(
+                        shape = RoundedCornerShape(percent = if (liquidGlassConfig.navCornerRound) 50 else 30),
+                        backdrop = viewerBackdrop,
+                        quality = effectiveViewerGlassQuality,
+                        config = liquidGlassConfig,
+                        refractionHeight = 16.dp,
+                        refractionAmount = 24.dp,
+                        shadowRadius = 20.dp,
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("viewer_share_button")
-                    )
-                    ViewerActionItem(
-                        icon = Icons.Default.Edit,
-                        label = "Edit",
-                        onClick = { SystemIntentHandler.editMedia(context, media) },
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            ViewerActionItem(
+                                icon = Icons.Default.Share,
+                                label = "Share",
+                                tint = actionTint,
+                                onClick = { SystemIntentHandler.shareMedia(context, media) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("viewer_share_button")
+                            )
+                            ViewerActionItem(
+                                icon = Icons.Default.Edit,
+                                label = "Edit",
+                                tint = actionTint,
+                                onClick = { SystemIntentHandler.editMedia(context, media) },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("viewer_edit_button")
+                            )
+                            ViewerActionItem(
+                                icon = Icons.Default.Info,
+                                label = "Info",
+                                tint = actionTint,
+                                onClick = {
+                                    showTechnicalDetails = false
+                                    onOpenExifInspector(media)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("viewer_exif_button")
+                            )
+                            ViewerActionItem(
+                                icon = Icons.Default.DeleteOutline,
+                                label = "Trash",
+                                onClick = { showTrashConfirm = true },
+                                tint = MaterialTheme.colorScheme.tertiary,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("viewer_trash_button")
+                            )
+                            ViewerActionItem(
+                                icon = Icons.Default.MoreVert,
+                                label = "More",
+                                tint = actionTint,
+                                onClick = { showMoreSheet = true },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("viewer_more_button")
+                            )
+                        }
+                    }
+                } else {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .testTag("viewer_edit_button")
-                    )
-                    ViewerActionItem(
-                        icon = Icons.Default.Info,
-                        label = "Info",
-                        onClick = {
-                            showTechnicalDetails = false
-                            onOpenExifInspector(media)
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("viewer_exif_button")
-                    )
-                    ViewerActionItem(
-                        icon = Icons.Default.DeleteOutline,
-                        label = "Trash",
-                        onClick = { showTrashConfirm = true },
-                        tint = MaterialTheme.colorScheme.tertiary,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("viewer_trash_button")
-                    )
-                    ViewerActionItem(
-                        icon = Icons.Default.MoreVert,
-                        label = "More",
-                        onClick = { showMoreSheet = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("viewer_more_button")
-                    )
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        ViewerActionItem(
+                            icon = Icons.Default.Share,
+                            label = "Share",
+                            onClick = { SystemIntentHandler.shareMedia(context, media) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viewer_share_button")
+                        )
+                        ViewerActionItem(
+                            icon = Icons.Default.Edit,
+                            label = "Edit",
+                            onClick = { SystemIntentHandler.editMedia(context, media) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viewer_edit_button")
+                        )
+                        ViewerActionItem(
+                            icon = Icons.Default.Info,
+                            label = "Info",
+                            onClick = {
+                                showTechnicalDetails = false
+                                onOpenExifInspector(media)
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viewer_exif_button")
+                        )
+                        ViewerActionItem(
+                            icon = Icons.Default.DeleteOutline,
+                            label = "Trash",
+                            onClick = { showTrashConfirm = true },
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viewer_trash_button")
+                        )
+                        ViewerActionItem(
+                            icon = Icons.Default.MoreVert,
+                            label = "More",
+                            onClick = { showMoreSheet = true },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("viewer_more_button")
+                        )
+                    }
                 }
             }
         }

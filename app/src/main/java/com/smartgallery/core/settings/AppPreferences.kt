@@ -16,6 +16,12 @@ import kotlinx.serialization.json.Json
 
 private val Context.appSettingsDataStore by preferencesDataStore(name = "smart_gallery_settings")
 
+enum class AppThemeMode(val label: String) {
+    SYSTEM("System"),
+    DARK("Dark"),
+    LIGHT("Light")
+}
+
 enum class LiquidGlassQuality(val label: String) {
     REDUCED("Reduced"),
     BALANCED("Balanced"),
@@ -52,6 +58,8 @@ data class LiquidGlassConfig(
     val lightEdgeEnabled: Boolean = true,
     val navCornerRound: Boolean = true,
     val holdDragTabs: Boolean = true,
+    val detachSearchButton: Boolean = false,
+    val viewerControlsLiquidGlass: Boolean = false,
     val navBottomMarginDp: Float = 12f,
     val navHeightDp: Float = 62f,
     val navWidthPercent: Float = 0.92f,
@@ -70,6 +78,9 @@ data class LiquidGlassConfig(
 data class AppSettingsState(
     val autoLockVaultOnMinimize: Boolean = true,
     val defaultGridColumns: Int = 3,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val trueDarkAmoled: Boolean = false,
+    val hideBarsOnScroll: Boolean = false,
     val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
     val recentSearches: List<String> = emptyList()
 )
@@ -84,6 +95,9 @@ class AppPreferences(private val context: Context) {
 
         private val KEY_AUTO_LOCK_VAULT = booleanPreferencesKey("auto_lock_vault_on_minimize")
         private val KEY_DEFAULT_COLUMNS = intPreferencesKey("default_grid_columns")
+        private val KEY_THEME_MODE = stringPreferencesKey("app_theme_mode")
+        private val KEY_TRUE_DARK_AMOLED = booleanPreferencesKey("true_dark_amoled")
+        private val KEY_HIDE_BARS_ON_SCROLL = booleanPreferencesKey("hide_bars_on_scroll")
         private val KEY_LIQUID_GLASS_ENABLED = booleanPreferencesKey("liquid_glass_enabled")
         private val KEY_LIQUID_GLASS_QUALITY = stringPreferencesKey("liquid_glass_quality")
         private val KEY_LG_TINT_COLOR = longPreferencesKey("lg_tint_color")
@@ -92,6 +106,8 @@ class AppPreferences(private val context: Context) {
         private val KEY_LG_LIGHT_EDGE = booleanPreferencesKey("lg_light_edge")
         private val KEY_LG_NAV_CORNER_ROUND = booleanPreferencesKey("lg_nav_corner_round")
         private val KEY_LG_HOLD_DRAG_TABS = booleanPreferencesKey("lg_hold_drag_tabs")
+        private val KEY_LG_DETACH_SEARCH = booleanPreferencesKey("lg_detach_search_button")
+        private val KEY_LG_VIEWER_CONTROLS = booleanPreferencesKey("lg_viewer_controls")
         private val KEY_LG_NAV_BOTTOM_MARGIN = floatPreferencesKey("lg_nav_bottom_margin_dp")
         private val KEY_LG_NAV_HEIGHT = floatPreferencesKey("lg_nav_height_dp")
         private val KEY_LG_NAV_WIDTH_PERCENT = floatPreferencesKey("lg_nav_width_percent")
@@ -106,6 +122,9 @@ class AppPreferences(private val context: Context) {
         val rawQuality = prefs[KEY_LIQUID_GLASS_QUALITY]
         val parsedQuality = LiquidGlassQuality.entries.firstOrNull { it.name == rawQuality }
             ?: LiquidGlassQuality.BALANCED
+        val rawTheme = prefs[KEY_THEME_MODE]
+        val parsedTheme = AppThemeMode.entries.firstOrNull { it.name == rawTheme }
+            ?: AppThemeMode.DARK
         val defaults = LiquidGlassConfig()
         val rawRecent = prefs[KEY_RECENT_SEARCHES]
         val parsedRecent = if (rawRecent.isNullOrBlank()) {
@@ -121,6 +140,9 @@ class AppPreferences(private val context: Context) {
         AppSettingsState(
             autoLockVaultOnMinimize = prefs[KEY_AUTO_LOCK_VAULT] ?: true,
             defaultGridColumns = (prefs[KEY_DEFAULT_COLUMNS] ?: 3).coerceIn(2, 6),
+            themeMode = parsedTheme,
+            trueDarkAmoled = prefs[KEY_TRUE_DARK_AMOLED] ?: false,
+            hideBarsOnScroll = prefs[KEY_HIDE_BARS_ON_SCROLL] ?: false,
             liquidGlass = LiquidGlassConfig(
                 enabled = prefs[KEY_LIQUID_GLASS_ENABLED] ?: defaults.enabled,
                 quality = parsedQuality,
@@ -130,6 +152,8 @@ class AppPreferences(private val context: Context) {
                 lightEdgeEnabled = prefs[KEY_LG_LIGHT_EDGE] ?: defaults.lightEdgeEnabled,
                 navCornerRound = prefs[KEY_LG_NAV_CORNER_ROUND] ?: defaults.navCornerRound,
                 holdDragTabs = prefs[KEY_LG_HOLD_DRAG_TABS] ?: defaults.holdDragTabs,
+                detachSearchButton = prefs[KEY_LG_DETACH_SEARCH] ?: defaults.detachSearchButton,
+                viewerControlsLiquidGlass = prefs[KEY_LG_VIEWER_CONTROLS] ?: defaults.viewerControlsLiquidGlass,
                 navBottomMarginDp = prefs[KEY_LG_NAV_BOTTOM_MARGIN] ?: defaults.navBottomMarginDp,
                 navHeightDp = prefs[KEY_LG_NAV_HEIGHT] ?: defaults.navHeightDp,
                 navWidthPercent = prefs[KEY_LG_NAV_WIDTH_PERCENT] ?: defaults.navWidthPercent,
@@ -151,6 +175,24 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setThemeMode(mode: AppThemeMode) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_THEME_MODE] = mode.name
+        }
+    }
+
+    suspend fun setTrueDarkAmoled(enabled: Boolean) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_TRUE_DARK_AMOLED] = enabled
+        }
+    }
+
+    suspend fun setHideBarsOnScroll(enabled: Boolean) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_HIDE_BARS_ON_SCROLL] = enabled
+        }
+    }
+
     suspend fun saveLiquidGlassConfig(config: LiquidGlassConfig) {
         val c = config.normalized()
         context.appSettingsDataStore.edit { prefs ->
@@ -162,6 +204,8 @@ class AppPreferences(private val context: Context) {
             prefs[KEY_LG_LIGHT_EDGE] = c.lightEdgeEnabled
             prefs[KEY_LG_NAV_CORNER_ROUND] = c.navCornerRound
             prefs[KEY_LG_HOLD_DRAG_TABS] = c.holdDragTabs
+            prefs[KEY_LG_DETACH_SEARCH] = c.detachSearchButton
+            prefs[KEY_LG_VIEWER_CONTROLS] = c.viewerControlsLiquidGlass
             prefs[KEY_LG_NAV_BOTTOM_MARGIN] = c.navBottomMarginDp
             prefs[KEY_LG_NAV_HEIGHT] = c.navHeightDp
             prefs[KEY_LG_NAV_WIDTH_PERCENT] = c.navWidthPercent

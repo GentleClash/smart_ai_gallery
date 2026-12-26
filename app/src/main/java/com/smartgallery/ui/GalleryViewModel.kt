@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.smartgallery.core.security.VaultAuthManager
 import com.smartgallery.core.settings.AppPreferences
+import com.smartgallery.core.settings.AppThemeMode
 import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.storage.StorageBucketId
 import com.smartgallery.core.storage.StorageProfileSummary
@@ -40,7 +41,8 @@ enum class LibrarySection {
     VAULT,
     TRASH,
     STORAGE,
-    SETTINGS
+    SETTINGS,
+    THEMES
 }
 
 enum class ViewerSource {
@@ -55,6 +57,9 @@ data class GalleryUiState(
     val librarySection: LibrarySection = LibrarySection.HOME,
     val gridColumns: Int = 3,
     val autoLockVaultOnMinimize: Boolean = true,
+    val themeMode: AppThemeMode = AppThemeMode.DARK,
+    val trueDarkAmoled: Boolean = false,
+    val hideBarsOnScroll: Boolean = false,
     val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
     val selectedFolder: String? = null,
     val highlightedFileHash: String? = null,
@@ -149,6 +154,9 @@ class GalleryViewModel(
                     it.copy(
                         autoLockVaultOnMinimize = prefs.autoLockVaultOnMinimize,
                         gridColumns = prefs.defaultGridColumns,
+                        themeMode = prefs.themeMode,
+                        trueDarkAmoled = prefs.trueDarkAmoled,
+                        hideBarsOnScroll = prefs.hideBarsOnScroll,
                         liquidGlass = prefs.liquidGlass,
                         recentSearches = prefs.recentSearches
                     )
@@ -206,6 +214,21 @@ class GalleryViewModel(
     fun setAutoLockVaultOnMinimize(enabled: Boolean) {
         _uiState.update { it.copy(autoLockVaultOnMinimize = enabled) }
         viewModelScope.launch { appPreferences.setAutoLockVaultOnMinimize(enabled) }
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        _uiState.update { it.copy(themeMode = mode) }
+        viewModelScope.launch { appPreferences.setThemeMode(mode) }
+    }
+
+    fun setTrueDarkAmoled(enabled: Boolean) {
+        _uiState.update { it.copy(trueDarkAmoled = enabled) }
+        viewModelScope.launch { appPreferences.setTrueDarkAmoled(enabled) }
+    }
+
+    fun setHideBarsOnScroll(enabled: Boolean) {
+        _uiState.update { it.copy(hideBarsOnScroll = enabled) }
+        viewModelScope.launch { appPreferences.setHideBarsOnScroll(enabled) }
     }
 
     fun updateLiquidGlassConfig(config: LiquidGlassConfig, persist: Boolean = true) {

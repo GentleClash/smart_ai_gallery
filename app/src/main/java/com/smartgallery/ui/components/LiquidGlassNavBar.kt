@@ -55,6 +55,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -264,7 +265,7 @@ fun LiquidGlassBottomNavPill(
     onTabReselected: (GalleryTab) -> Unit,
     modifier: Modifier = Modifier,
     applyNavigationBarsPadding: Boolean = true,
-    isLightBackdrop: Boolean = false
+    isLightBackdrop: Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f
 ) {
     val tabs = GLASS_NAV_TABS
     val tabsCount = tabs.size

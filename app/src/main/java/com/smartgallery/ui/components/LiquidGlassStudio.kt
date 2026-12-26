@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,13 +23,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -57,30 +62,32 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.smartgallery.core.settings.LIQUID_GLASS_TINT_PRESETS
 import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.settings.LiquidGlassQuality
 import com.smartgallery.ui.GalleryTab
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
- * Interactive Liquid Glass Studio embedded in Settings, inspired by Morphe's LiquidGlassStudio:
- * - Live colorful synthetic scene (never real gallery thumbnails) with crisp diagonal lines,
- *   color blocks & gradients so lens magnification, refraction & chromatic dispersion are obvious.
- * - Dark / Light & Move / Pause chips, plus direct finger dragging of the backdrop scene.
- * - Real interactive preview of the floating Liquid Glass nav bar (including hold-and-drag tabs!).
- * - Zero-lag live slider updates (`persist = false` while dragging, `persist = true` on release).
+ * Floating Liquid Glass Studio dialog with a **pinned live preview** at the top and a scrollable
+ * controls area beneath, so adjusting Height, Width, Spacing, Margin, Blur, Tint, etc. stays
+ * visible in real time.
+ *
+ * Lazy by design: the animated preview only mounts while this dialog is open — zero idle CPU/GPU.
  */
 @Composable
-fun LiquidGlassStudioCard(
+fun LiquidGlassStudioDialog(
     config: LiquidGlassConfig,
     onConfigChange: (LiquidGlassConfig, Boolean) -> Unit,
     onReset: () -> Unit,
-    modifier: Modifier = Modifier
+    onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
     val supportsShaderRefraction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -98,224 +105,259 @@ fun LiquidGlassStudioCard(
     var previewMoving by remember { mutableStateOf(true) }
     var previewActiveTab by remember { mutableStateOf(GalleryTab.TIMELINE) }
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        modifier = modifier.fillMaxWidth()
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(24.dp),
+            tonalElevation = 6.dp,
+            modifier = Modifier
+                .fillMaxWidth(0.94f)
+                .fillMaxHeight(0.86f)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                    Text(
-                        text = "Liquid Glass",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = when {
-                            !config.enabled -> "Off — pure Material 3 (zero extra GPU cost)"
-                            !supportsShaderRefraction -> "Android 12 frosted blur fallback on floating chrome"
-                            powerSaverActive -> "Power Saver active — live chrome uses Reduced (preview shows ${config.quality.label})"
-                            else -> "Refracting glass on floating bars, menus, sheets & dialogs only"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Switch(
-                    checked = config.enabled,
-                    onCheckedChange = { onConfigChange(config.copy(enabled = it), true) }
-                )
-            }
-
-            // Live Interactive Preview (uses synthetic colorful pattern, never gallery thumbnails)
-            LiquidGlassStudioPreview(
-                config = config,
-                quality = previewQuality,
-                isDark = previewDark,
-                isMoving = previewMoving,
-                activeTab = previewActiveTab,
-                onToggleDark = { previewDark = !previewDark },
-                onToggleMoving = { previewMoving = !previewMoving },
-                onSelectTab = { previewActiveTab = it }
-            )
-
-            if (config.enabled) {
-                // Quality Preset Chips
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = "Optical mode",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        LiquidGlassQuality.entries.forEach { tier ->
-                            val allowed = supportsShaderRefraction || tier == LiquidGlassQuality.REDUCED
-                            FilterChip(
-                                selected = config.quality == tier,
-                                enabled = allowed,
-                                onClick = { onConfigChange(config.copy(quality = tier), true) },
-                                label = { Text(tier.label) }
-                            )
-                        }
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Pinned header
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 8.dp, top = 12.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Customize Liquid Glass",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = when {
+                                !supportsShaderRefraction -> "Android 12 frosted blur fallback"
+                                powerSaverActive -> "Power Saver active — live chrome uses Reduced"
+                                else -> "Preview stays pinned while you scroll"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    Text(
-                        text = when (config.quality) {
-                            LiquidGlassQuality.REDUCED -> "Frosted blur + edge highlight only (lowest GPU usage)."
-                            LiquidGlassQuality.BALANCED -> "Crisp curved lens refraction + specular rim (recommended for 90/120 Hz)."
-                            LiquidGlassQuality.HIGH -> "Stronger lens bend + 7-tap rainbow chromatic dispersion."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    IconButton(onClick = onDismiss) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close studio",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+
+                // Pinned live interactive preview
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    LiquidGlassStudioPreview(
+                        config = config,
+                        quality = previewQuality,
+                        isDark = previewDark,
+                        isMoving = previewMoving,
+                        activeTab = previewActiveTab,
+                        onToggleDark = { previewDark = !previewDark },
+                        onToggleMoving = { previewMoving = !previewMoving },
+                        onSelectTab = { previewActiveTab = it }
                     )
                 }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
+                    modifier = Modifier.padding(top = 6.dp)
+                )
 
-                // Tint Color Swatches
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Tint color",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        LIQUID_GLASS_TINT_PRESETS.forEach { preset ->
-                            val selected = config.tintColorHex == preset.argbHex
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .clickable {
-                                        onConfigChange(config.copy(tintColorHex = preset.argbHex), true)
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(30.dp)
-                                        .clip(CircleShape)
-                                        .background(Color(preset.argbHex))
-                                        .border(
-                                            width = if (selected) 2.5.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.25f),
-                                            shape = CircleShape
-                                        )
-                                )
-                                Spacer(modifier = Modifier.height(3.dp))
-                                Text(
-                                    text = preset.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                // Independently scrollable controls beneath the pinned preview
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text(
+                            text = "Optical mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            LiquidGlassQuality.entries.forEach { tier ->
+                                val allowed = supportsShaderRefraction || tier == LiquidGlassQuality.REDUCED
+                                FilterChip(
+                                    selected = config.quality == tier,
+                                    enabled = allowed,
+                                    onClick = { onConfigChange(config.copy(quality = tier), true) },
+                                    label = { Text(tier.label) }
                                 )
                             }
                         }
+                        Text(
+                            text = when (config.quality) {
+                                LiquidGlassQuality.REDUCED -> "Frosted blur + edge highlight only (lowest GPU usage)."
+                                LiquidGlassQuality.BALANCED -> "Crisp curved lens refraction + specular rim (recommended for 90/120 Hz)."
+                                LiquidGlassQuality.HIGH -> "Stronger lens bend + 7-tap rainbow chromatic dispersion."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                }
 
-                // Optical Sliders (instant in-memory update, persisted on release)
-                GlassSliderRow(
-                    label = "Tint opacity",
-                    valueText = "${(config.tintOpacity * 100f).roundToInt()}%",
-                    value = config.tintOpacity,
-                    valueRange = 0f..0.60f,
-                    onValueChange = { onConfigChange(config.copy(tintOpacity = it), false) },
-                    onValueChangeFinished = { onConfigChange(config, true) }
-                )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
 
-                GlassSliderRow(
-                    label = "Blur",
-                    valueText = if (config.blurDp < 0.1f) "0 dp" else String.format(java.util.Locale.US, "%.1f dp", config.blurDp),
-                    value = config.blurDp,
-                    valueRange = 0f..12f,
-                    onValueChange = { onConfigChange(config.copy(blurDp = it), false) },
-                    onValueChangeFinished = { onConfigChange(config, true) }
-                )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Tint color",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            LIQUID_GLASS_TINT_PRESETS.forEach { preset ->
+                                val selected = config.tintColorHex == preset.argbHex
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            onConfigChange(config.copy(tintColorHex = preset.argbHex), true)
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(30.dp)
+                                            .clip(CircleShape)
+                                            .background(Color(preset.argbHex))
+                                            .border(
+                                                width = if (selected) 2.5.dp else 1.dp,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                                                shape = CircleShape
+                                            )
+                                    )
+                                    Spacer(modifier = Modifier.height(3.dp))
+                                    Text(
+                                        text = preset.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    GlassSliderRow(
+                        label = "Tint opacity",
+                        valueText = "${(config.tintOpacity * 100f).roundToInt()}%",
+                        value = config.tintOpacity,
+                        valueRange = 0f..0.60f,
+                        onValueChange = { onConfigChange(config.copy(tintOpacity = it), false) },
+                        onValueChangeFinished = { onConfigChange(config, true) }
+                    )
 
-                // Edge, Shape & Gesture Toggles
-                GlassToggleRow(
-                    title = "Light edge",
-                    subtitle = "Draws the specular bright edge around glass surfaces",
-                    checked = config.lightEdgeEnabled,
-                    onCheckedChange = { onConfigChange(config.copy(lightEdgeEnabled = it), true) }
-                )
-                GlassToggleRow(
-                    title = "Round pill ends",
-                    subtitle = "Full capsule ends instead of softer rounded corners",
-                    checked = config.navCornerRound,
-                    onCheckedChange = { onConfigChange(config.copy(navCornerRound = it), true) }
-                )
-                GlassToggleRow(
-                    title = "Hold & slide tabs",
-                    subtitle = "Press and drag across the nav bar with a lifted glass lens",
-                    checked = config.holdDragTabs,
-                    onCheckedChange = { onConfigChange(config.copy(holdDragTabs = it), true) }
-                )
+                    GlassSliderRow(
+                        label = "Blur",
+                        valueText = if (config.blurDp < 0.1f) "0 dp" else String.format(Locale.US, "%.1f dp", config.blurDp),
+                        value = config.blurDp,
+                        valueRange = 0f..12f,
+                        onValueChange = { onConfigChange(config.copy(blurDp = it), false) },
+                        onValueChangeFinished = { onConfigChange(config, true) }
+                    )
 
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
 
-                // Navigation Bar Geometry Sliders
-                Text(
-                    text = "Navigation bar layout",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                GlassSliderRow(
-                    label = "Bottom margin",
-                    valueText = "${config.navBottomMarginDp.roundToInt()} dp",
-                    value = config.navBottomMarginDp,
-                    valueRange = 0f..36f,
-                    onValueChange = { onConfigChange(config.copy(navBottomMarginDp = it), false) },
-                    onValueChangeFinished = { onConfigChange(config, true) }
-                )
-                GlassSliderRow(
-                    label = "Height",
-                    valueText = "${config.navHeightDp.roundToInt()} dp",
-                    value = config.navHeightDp,
-                    valueRange = 52f..78f,
-                    onValueChange = { onConfigChange(config.copy(navHeightDp = it), false) },
-                    onValueChangeFinished = { onConfigChange(config, true) }
-                )
-                GlassSliderRow(
-                    label = "Width",
-                    valueText = "${(config.navWidthPercent * 100f).roundToInt()}%",
-                    value = config.navWidthPercent,
-                    valueRange = 0.70f..1.00f,
-                    onValueChange = { onConfigChange(config.copy(navWidthPercent = it), false) },
-                    onValueChangeFinished = { onConfigChange(config, true) }
-                )
-                GlassSliderRow(
-                    label = "Button spacing",
-                    valueText = "${config.navButtonSpacingDp.roundToInt()} dp",
-                    value = config.navButtonSpacingDp,
-                    valueRange = 0f..16f,
-                    onValueChange = { onConfigChange(config.copy(navButtonSpacingDp = it), false) },
-                    onValueChangeFinished = { onConfigChange(config, true) }
-                )
+                    GlassToggleRow(
+                        title = "Light edge",
+                        subtitle = "Draws the specular bright edge around glass surfaces",
+                        checked = config.lightEdgeEnabled,
+                        onCheckedChange = { onConfigChange(config.copy(lightEdgeEnabled = it), true) }
+                    )
+                    GlassToggleRow(
+                        title = "Round pill ends",
+                        subtitle = "Full capsule ends instead of softer rounded corners",
+                        checked = config.navCornerRound,
+                        onCheckedChange = { onConfigChange(config.copy(navCornerRound = it), true) }
+                    )
+                    GlassToggleRow(
+                        title = "Hold & slide tabs",
+                        subtitle = "Press and drag across the nav bar with a lifted glass lens",
+                        checked = config.holdDragTabs,
+                        onCheckedChange = { onConfigChange(config.copy(holdDragTabs = it), true) }
+                    )
+                    GlassToggleRow(
+                        title = "Detach search button",
+                        subtitle = "Shows Search as its own floating circular glass button",
+                        checked = config.detachSearchButton,
+                        onCheckedChange = { onConfigChange(config.copy(detachSearchButton = it), true) }
+                    )
+                    GlassToggleRow(
+                        title = "Viewer bottom bar",
+                        subtitle = "Glass on Share/Edit/Info/Trash/More pill only (keeps More menu plain & readable)",
+                        checked = config.viewerControlsLiquidGlass,
+                        onCheckedChange = { onConfigChange(config.copy(viewerControlsLiquidGlass = it), true) }
+                    )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onReset) {
-                        Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Reset defaults")
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
+
+                    Text(
+                        text = "Navigation bar layout",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    GlassSliderRow(
+                        label = "Bottom margin",
+                        valueText = "${config.navBottomMarginDp.roundToInt()} dp",
+                        value = config.navBottomMarginDp,
+                        valueRange = 0f..36f,
+                        onValueChange = { onConfigChange(config.copy(navBottomMarginDp = it), false) },
+                        onValueChangeFinished = { onConfigChange(config, true) }
+                    )
+                    GlassSliderRow(
+                        label = "Height",
+                        valueText = "${config.navHeightDp.roundToInt()} dp",
+                        value = config.navHeightDp,
+                        valueRange = 52f..78f,
+                        onValueChange = { onConfigChange(config.copy(navHeightDp = it), false) },
+                        onValueChangeFinished = { onConfigChange(config, true) }
+                    )
+                    GlassSliderRow(
+                        label = "Width",
+                        valueText = "${(config.navWidthPercent * 100f).roundToInt()}%",
+                        value = config.navWidthPercent,
+                        valueRange = 0.70f..1.00f,
+                        onValueChange = { onConfigChange(config.copy(navWidthPercent = it), false) },
+                        onValueChangeFinished = { onConfigChange(config, true) }
+                    )
+                    GlassSliderRow(
+                        label = "Button spacing",
+                        valueText = "${config.navButtonSpacingDp.roundToInt()} dp",
+                        value = config.navButtonSpacingDp,
+                        valueRange = 0f..16f,
+                        onValueChange = { onConfigChange(config.copy(navButtonSpacingDp = it), false) },
+                        onValueChangeFinished = { onConfigChange(config, true) }
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(onClick = onReset) {
+                            Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Reset defaults")
+                        }
+                        TextButton(onClick = onDismiss) {
+                            Text("Done")
+                        }
                     }
                 }
             }
@@ -359,11 +401,10 @@ private fun LiquidGlassStudioPreview(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(210.dp)
+            .height(206.dp)
             .clip(RoundedCornerShape(18.dp))
             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.3f), RoundedCornerShape(18.dp))
     ) {
-        // Synthetic high-contrast geometric backdrop so refraction & RGB dispersion pop unmistakably
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -387,7 +428,6 @@ private fun LiquidGlassStudioPreview(
                 }
             )
 
-            // Vivid diagonal stripes & orbs behind the pill edge so lens bending & dispersion show clearly
             val stripeColorA = if (isDark) Color(0xFF38BDF8) else Color(0xFF0284C7)
             val stripeColorB = if (isDark) Color(0xFFF472B6) else Color(0xFFDB2777)
             val stripeColorC = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
@@ -409,7 +449,6 @@ private fun LiquidGlassStudioPreview(
                 )
             }
 
-            // Crisp rounded photo-card blocks to demonstrate optical edge distortion
             drawRoundRect(
                 color = if (isDark) Color.White.copy(alpha = 0.90f) else Color(0xFF0F172A).copy(alpha = 0.85f),
                 topLeft = Offset(size.width * 0.14f + ox * 0.4f, size.height * 0.44f + oy * 0.5f),
@@ -427,7 +466,7 @@ private fun LiquidGlassStudioPreview(
                 size = Size(86.dp.toPx(), 118.dp.toPx()),
                 cornerRadius = CornerRadius(16.dp.toPx(), 16.dp.toPx())
             )
-            // Crisp wave line crossing the bottom capsule boundary
+
             val wave = Path().apply {
                 val baseY = size.height * 0.72f + oy * 0.3f
                 moveTo(-60f, baseY)
@@ -444,7 +483,7 @@ private fun LiquidGlassStudioPreview(
             )
         }
 
-        // Top-left hint + miniature glass badge showing edge optics
+        // Top-left quality pill + optional detached search preview circle
         Row(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -453,6 +492,7 @@ private fun LiquidGlassStudioPreview(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (quality != null) {
+                val badgeDarkFg = isLightGlassSurface(config, isLightBackdrop = !isDark)
                 LiquidGlassContainer(
                     shape = CircleShape,
                     backdrop = previewBackdrop,
@@ -465,23 +505,35 @@ private fun LiquidGlassStudioPreview(
                     Text(
                         text = quality.label,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isLightGlassSurface(config, isLightBackdrop = !isDark)) Color(0xFF0F172A) else Color.White,
+                        color = if (badgeDarkFg) Color(0xFF0F172A) else Color.White,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
+                if (config.detachSearchButton) {
+                    LiquidGlassContainer(
+                        shape = CircleShape,
+                        backdrop = previewBackdrop,
+                        quality = quality,
+                        config = config,
+                        refractionHeight = 9.dp,
+                        refractionAmount = 14.dp,
+                        shadowRadius = 8.dp,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = if (badgeDarkFg) Color(0xFF0F172A) else Color.White,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
             }
-            Text(
-                text = "Drag scene or slide tabs",
-                style = MaterialTheme.typography.labelSmall,
-                color = Color.White,
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(Color(0x8A0F131A))
-                    .padding(horizontal = 9.dp, vertical = 5.dp)
-            )
         }
 
-        // Top-right Dark/Light and Move/Pause chips (matching Morphe's preview)
+        // Top-right Dark/Light and Move/Pause chips
         Row(
             modifier = Modifier
                 .align(Alignment.TopEnd)
@@ -496,7 +548,7 @@ private fun LiquidGlassStudioPreview(
             )
         }
 
-        // Live floating nav bar preview (identical shader & drag droplet as the main screen!)
+        // Live floating nav bar preview
         if (quality != null) {
             LiquidGlassBottomNavPill(
                 backdrop = previewBackdrop,
@@ -521,7 +573,7 @@ private fun LiquidGlassStudioPreview(
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
-                        text = "Liquid Glass Off — Standard Material 3",
+                        text = "Liquid Glass Off — Material 3",
                         style = MaterialTheme.typography.labelMedium,
                         color = if (isDark) Color.White else Color(0xFF0F172A)
                     )

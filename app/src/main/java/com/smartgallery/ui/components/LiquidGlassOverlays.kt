@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -68,6 +69,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
@@ -80,9 +82,16 @@ import com.smartgallery.core.settings.LiquidGlassQuality
 private val GlassActivePill = Color(0xFF93C5FD).copy(alpha = 0.28f)
 private const val SHEET_EXTRA_TINT_OPACITY = 0.24f
 
+@Composable
+private fun isLightAppBackdrop(): Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f
+
 /**
  * Floating Liquid Glass top navigation / toolbar / search pill.
- * Used strictly on top-level gallery tabs when Liquid Glass is active.
+ *
+ * - Unified mode (`detachSearchButton == false`): on Photos tab, tapping anywhere from the left
+ *   edge up to the 3-dot menu button opens search.
+ * - Detached mode (`detachSearchButton == true`): separates the Search button into its own
+ *   floating circular Liquid Glass pill beside the main pill.
  */
 @Composable
 fun LiquidGlassTopBarPill(
@@ -106,121 +115,185 @@ fun LiquidGlassTopBarPill(
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val useDarkFg = isLightGlassSurface(config)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
-    val mutedFgColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+    val isLightBackdrop = isLightAppBackdrop()
+    val useDarkFg = isLightGlassSurface(config, isLightBackdrop = isLightBackdrop)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
+    val mutedFgColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
+    val pillShape = RoundedCornerShape(percent = if (config.navCornerRound) 50 else 30)
+    val showDetachedCircle = config.detachSearchButton && showSearchButton && !selectionMode && !isSearchActive
 
-    LiquidGlassContainer(
-        shape = RoundedCornerShape(percent = if (config.navCornerRound) 50 else 30),
-        backdrop = backdrop,
-        quality = quality,
-        config = config,
-        refractionHeight = 16.dp,
-        refractionAmount = 26.dp,
-        shadowRadius = 18.dp,
+    Row(
         modifier = modifier
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp)
             .fillMaxWidth()
-            .height(56.dp)
+            .height(56.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        when {
-            selectionMode -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onClearSelection) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear selection", tint = fgColor)
-                    }
-                    Text(
-                        text = "$selectedCount selected",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = fgColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onSelectAll) {
-                        Icon(Icons.Default.SelectAll, contentDescription = "Select all", tint = fgColor)
+        LiquidGlassContainer(
+            shape = pillShape,
+            backdrop = backdrop,
+            quality = quality,
+            config = config,
+            refractionHeight = 16.dp,
+            refractionAmount = 26.dp,
+            shadowRadius = 18.dp,
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
+        ) {
+            when {
+                selectionMode -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = onClearSelection) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear selection", tint = fgColor)
+                        }
+                        Text(
+                            text = "$selectedCount selected",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = fgColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(onClick = onSelectAll) {
+                            Icon(Icons.Default.SelectAll, contentDescription = "Select all", tint = fgColor)
+                        }
                     }
                 }
-            }
 
-            isSearchActive -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(onClick = onCloseSearch) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = fgColor)
-                    }
-                    Box(
+                isSearchActive -> {
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp),
-                        contentAlignment = Alignment.CenterStart
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (searchQuery.isEmpty()) {
-                            Text(
-                                text = "Search photos or albums",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = mutedFgColor
+                        IconButton(onClick = onCloseSearch) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = fgColor)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 4.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            if (searchQuery.isEmpty()) {
+                                Text(
+                                    text = "Search photos or albums",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = mutedFgColor
+                                )
+                            }
+                            BasicTextField(
+                                value = searchQuery,
+                                onValueChange = onSearchQueryChange,
+                                singleLine = true,
+                                textStyle = MaterialTheme.typography.bodyMedium.copy(color = fgColor),
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(searchQuery) }),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("timeline_search_input")
                             )
                         }
-                        BasicTextField(
-                            value = searchQuery,
-                            onValueChange = onSearchQueryChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = fgColor),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(searchQuery) }),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("timeline_search_input")
-                        )
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear", tint = fgColor)
+                            }
+                        }
                     }
-                    if (searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = fgColor)
+                }
+
+                else -> {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showBack) {
+                            IconButton(
+                                onClick = onBack,
+                                modifier = Modifier.padding(start = 6.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = fgColor)
+                            }
+                        }
+                        // On Photos tab, entire area from left edge up to 3-dot menu opens search
+                        val searchHitModifier = if (showSearchButton && !showDetachedCircle) {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(onClick = onOpenSearch)
+                        } else if (showSearchButton) {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clickable(onClick = onOpenSearch)
+                        } else {
+                            Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                        }
+                        Row(
+                            modifier = searchHitModifier.padding(start = if (showBack) 4.dp else 20.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = fgColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (showSearchButton && !showDetachedCircle) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = "Search",
+                                    tint = fgColor,
+                                    modifier = Modifier
+                                        .padding(horizontal = 10.dp)
+                                        .size(22.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onOpenMenu) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = fgColor)
                         }
                     }
                 }
             }
+        }
 
-            else -> {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = if (showBack) 6.dp else 20.dp, end = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (showBack) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = fgColor)
-                        }
-                    }
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = fgColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+        if (showDetachedCircle) {
+            LiquidGlassContainer(
+                shape = CircleShape,
+                backdrop = backdrop,
+                quality = quality,
+                config = config,
+                refractionHeight = 16.dp,
+                refractionAmount = 24.dp,
+                shadowRadius = 18.dp,
+                modifier = Modifier
+                    .size(56.dp)
+                    .clickable(onClick = onOpenSearch)
+            ) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = "Search",
+                        tint = fgColor,
+                        modifier = Modifier.size(23.dp)
                     )
-                    if (showSearchButton) {
-                        IconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Default.Search, contentDescription = "Search", tint = fgColor)
-                        }
-                    }
-                    IconButton(onClick = onOpenMenu) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = fgColor)
-                    }
                 }
             }
         }
@@ -244,9 +317,14 @@ fun RecentSearchChipsStrip(
 ) {
     if (recentSearches.isEmpty()) return
     val useGlass = backdrop != null && quality != null
-    val useDarkFg = useGlass && isLightGlassSurface(config, extraOpacity = 0.08f)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
-    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+    val isLightBackdrop = isLightAppBackdrop()
+    val useDarkFg = if (useGlass) {
+        isLightGlassSurface(config, extraOpacity = 0.08f, isLightBackdrop = isLightBackdrop)
+    } else {
+        isLightBackdrop
+    }
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
 
     Row(
         modifier = modifier
@@ -339,7 +417,8 @@ fun LiquidGlassSelectionActionPill(
     onTrash: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val useDarkFg = isLightGlassSurface(config)
+    val isLightBackdrop = isLightAppBackdrop()
+    val useDarkFg = isLightGlassSurface(config, isLightBackdrop = isLightBackdrop)
     val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color.White.copy(alpha = 0.88f)
 
     LiquidGlassContainer(
@@ -433,9 +512,10 @@ fun LiquidGlassOverflowMenu(
     if (visible) {
         BackHandler(onBack = onDismiss)
     }
-    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
-    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+    val isLightBackdrop = isLightAppBackdrop()
+    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (visible) {
@@ -576,9 +656,10 @@ fun LiquidGlassConfirmDialog(
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
-    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
-    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+    val isLightBackdrop = isLightAppBackdrop()
+    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
 
     Box(
         modifier = Modifier
@@ -657,9 +738,10 @@ fun LiquidGlassMoveSheet(
 ) {
     BackHandler(onBack = onDismiss)
     val sheetState = remember { MutableTransitionState(false).apply { targetState = true } }
-    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
-    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+    val isLightBackdrop = isLightAppBackdrop()
+    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
 
     Box(
         modifier = Modifier

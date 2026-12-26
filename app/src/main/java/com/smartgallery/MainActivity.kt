@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -17,6 +18,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -63,6 +65,7 @@ import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Password
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
@@ -73,6 +76,7 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -119,14 +123,22 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
@@ -146,6 +158,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.smartgallery.core.security.VaultAuthManager
 import com.smartgallery.core.settings.AppPreferences
+import com.smartgallery.core.settings.AppThemeMode
 import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.storage.StorageBucket
 import com.smartgallery.core.storage.StorageBucketAction
@@ -166,7 +179,7 @@ import com.smartgallery.ui.components.LiquidGlassContainer
 import com.smartgallery.ui.components.LiquidGlassMoveSheet
 import com.smartgallery.ui.components.LiquidGlassOverflowMenu
 import com.smartgallery.ui.components.LiquidGlassSelectionActionPill
-import com.smartgallery.ui.components.LiquidGlassStudioCard
+import com.smartgallery.ui.components.LiquidGlassStudioDialog
 import com.smartgallery.ui.components.LiquidGlassTopBarPill
 import com.smartgallery.ui.components.PinchZoomMediaGrid
 import com.smartgallery.ui.components.RecentSearchChipsStrip
@@ -191,16 +204,20 @@ class MainActivity : FragmentActivity() {
         val launchMode = SystemIntentHandler.parseInboundIntent(intent)
 
         setContent {
-            SmartAIGalleryTheme {
-                val galleryViewModel: GalleryViewModel = viewModel(
-                    factory = GalleryViewModel.Factory(
-                        repository = repository,
-                        vaultAuthManager = vaultAuthManager,
-                        appPreferences = appPreferences,
-                        storageProfiler = storageProfiler
-                    )
+            val galleryViewModel: GalleryViewModel = viewModel(
+                factory = GalleryViewModel.Factory(
+                    repository = repository,
+                    vaultAuthManager = vaultAuthManager,
+                    appPreferences = appPreferences,
+                    storageProfiler = storageProfiler
                 )
+            )
+            val rootUiState by galleryViewModel.uiState.collectAsStateWithLifecycle()
 
+            SmartAIGalleryTheme(
+                themeMode = rootUiState.themeMode,
+                trueDarkAmoled = rootUiState.trueDarkAmoled
+            ) {
                 SmartGalleryApp(
                     activity = this,
                     viewModel = galleryViewModel,
@@ -363,11 +380,61 @@ fun SmartGalleryApp(
     }
 
     val inLibrarySubScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection != LibrarySection.HOME
+    val inThemesScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.THEMES
     val inFolderDetail = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder != null
     val inTrash = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH
     val inVault = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT
     val selectionMode = uiState.selectedHashes.isNotEmpty()
     val inSearch = uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive
+
+    var showLiquidGlassStudio by remember { mutableStateOf(false) }
+    var barsHiddenByScroll by remember { mutableStateOf(false) }
+    val density = LocalDensity.current
+
+    val canHideBars = uiState.hideBarsOnScroll &&
+        !inSearch &&
+        !selectionMode &&
+        !inLibrarySubScreen &&
+        uiState.activeViewerMedia == null &&
+        !showTopMenu &&
+        !showBatchMoveSheet &&
+        !confirmBatchMoveToTrash &&
+        !confirmDeselectAll
+
+    LaunchedEffect(canHideBars, uiState.activeTab, uiState.selectedFolder) {
+        if (!canHideBars) barsHiddenByScroll = false
+    }
+
+    val shouldHideBars = canHideBars && barsHiddenByScroll
+    val barsHideProgress by animateFloatAsState(
+        targetValue = if (shouldHideBars) 1f else 0f,
+        animationSpec = tween(durationMillis = 220),
+        label = "bars_hide_progress"
+    )
+
+    // Accumulates delta in a plain float — zero recompositions per scrolled pixel.
+    val barHideNestedScroll = remember(canHideBars) {
+        var accumulatedY = 0f
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!canHideBars) return Offset.Zero
+                if (consumed.y < -0.5f) {
+                    accumulatedY = (accumulatedY + consumed.y).coerceAtLeast(-160f)
+                    if (accumulatedY <= -40f && !barsHiddenByScroll) {
+                        barsHiddenByScroll = true
+                        accumulatedY = 0f
+                    }
+                } else if (consumed.y > 0.5f) {
+                    accumulatedY = (accumulatedY + consumed.y).coerceAtMost(160f)
+                    if (accumulatedY >= 32f && barsHiddenByScroll) {
+                        barsHiddenByScroll = false
+                        accumulatedY = 0f
+                    }
+                }
+                return Offset.Zero
+            }
+        }
+    }
 
     val currentSelectableList: List<MediaFileEntity> = when {
         uiState.activeTab == GalleryTab.TIMELINE -> timelineMedia
@@ -398,6 +465,7 @@ fun SmartGalleryApp(
         inFolderDetail -> uiState.selectedFolder.orEmpty()
         inVault -> "Private Vault"
         inTrash -> "Trash"
+        inThemesScreen -> "Themes & customizations"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.STORAGE -> "Storage & cache"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.SETTINGS -> "Settings"
         uiState.activeTab == GalleryTab.TIMELINE -> "Photos"
@@ -420,6 +488,8 @@ fun SmartGalleryApp(
     val showRecentChips = inSearch && uiState.recentSearches.isNotEmpty()
     val glassContentTop = statusBarTop + 72.dp + if (showRecentChips) 42.dp else 0.dp
     val glassContentBottom = navBarBottom + uiState.liquidGlass.navHeightDp.dp + uiState.liquidGlass.navBottomMarginDp.dp + 18.dp
+    val topBarHidePx = with(density) { (statusBarTop + 96.dp).toPx() }
+    val bottomBarHidePx = with(density) { (navBarBottom + uiState.liquidGlass.navHeightDp.dp + uiState.liquidGlass.navBottomMarginDp.dp + 28.dp).toPx() }
 
     val handleSelectAllClick: () -> Unit = {
         val selectAllLimit = if (uiState.activeTab == GalleryTab.TIMELINE) 100 else null
@@ -437,6 +507,7 @@ fun SmartGalleryApp(
 
     val handleTimelineTabClick: () -> Unit = {
         if (uiState.activeTab == GalleryTab.TIMELINE) {
+            barsHiddenByScroll = false
             scope.launch { timelineGridState.animateScrollToItem(0) }
         } else {
             viewModel.selectTab(GalleryTab.TIMELINE)
@@ -444,6 +515,7 @@ fun SmartGalleryApp(
     }
     val handleFoldersTabClick: () -> Unit = {
         if (uiState.activeTab == GalleryTab.FOLDERS) {
+            barsHiddenByScroll = false
             if (uiState.selectedFolder != null) {
                 viewModel.selectFolder(null)
             } else {
@@ -455,6 +527,7 @@ fun SmartGalleryApp(
     }
     val handleFavoritesTabClick: () -> Unit = {
         if (uiState.activeTab == GalleryTab.FAVORITES) {
+            barsHiddenByScroll = false
             scope.launch { favoritesGridState.animateScrollToItem(0) }
         } else {
             viewModel.selectTab(GalleryTab.FAVORITES)
@@ -462,13 +535,18 @@ fun SmartGalleryApp(
     }
     val handleLibraryTabClick: () -> Unit = {
         if (uiState.activeTab == GalleryTab.LIBRARY) {
+            barsHiddenByScroll = false
             viewModel.openLibrarySection(LibrarySection.HOME)
         } else {
             viewModel.selectTab(GalleryTab.LIBRARY)
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .nestedScroll(barHideNestedScroll)
+    ) {
         Scaffold(
             topBar = {
                 if (glassActive) {
@@ -539,81 +617,108 @@ fun SmartGalleryApp(
                         )
                     )
                 } else {
-                    TopAppBar(
-                        title = {
-                            Text(
-                                text = topTitle,
-                                style = MaterialTheme.typography.headlineMedium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        navigationIcon = {
-                            if (inFolderDetail) {
-                                IconButton(onClick = { viewModel.selectFolder(null) }) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                                }
-                            } else if (inLibrarySubScreen) {
-                                IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.HOME) }) {
-                                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
-                                }
-                            }
-                        },
-                        actions = {
-                            if (uiState.activeTab == GalleryTab.TIMELINE) {
-                                IconButton(onClick = { viewModel.setSearchActive(true) }) {
-                                    Icon(Icons.Default.Search, contentDescription = "Search")
-                                }
-                            }
-
-                            if (!inLibrarySubScreen) {
-                                Box {
-                                    IconButton(onClick = { showTopMenu = true }) {
-                                        Icon(Icons.Default.MoreVert, contentDescription = "Menu")
-                                    }
-                                    DropdownMenu(
-                                        expanded = showTopMenu,
-                                        onDismissRequest = { showTopMenu = false }
+                    AnimatedVisibility(
+                        visible = !shouldHideBars,
+                        enter = slideInVertically(tween(200)) { -it } + fadeIn(tween(180)),
+                        exit = slideOutVertically(tween(200)) { -it } + fadeOut(tween(160))
+                    ) {
+                        TopAppBar(
+                            title = {
+                                if (uiState.activeTab == GalleryTab.TIMELINE) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { viewModel.setSearchActive(true) }
+                                            .padding(vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        DropdownMenuItem(
-                                            text = { Text("Refresh media") },
-                                            leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
-                                            onClick = {
-                                                showTopMenu = false
-                                                viewModel.syncMediaStore()
-                                            }
+                                        Text(
+                                            text = topTitle,
+                                            style = MaterialTheme.typography.headlineMedium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
                                         )
-                                        DropdownMenuItem(
-                                            text = { Text("Settings") },
-                                            leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                                            onClick = {
-                                                showTopMenu = false
-                                                viewModel.openLibrarySection(LibrarySection.SETTINGS)
-                                            }
+                                        Icon(
+                                            imageVector = Icons.Default.Search,
+                                            contentDescription = "Search",
+                                            modifier = Modifier.padding(horizontal = 8.dp)
                                         )
-                                        HorizontalDivider()
-                                        listOf(2, 3, 4, 5).forEach { cols ->
+                                    }
+                                } else {
+                                    Text(
+                                        text = topTitle,
+                                        style = MaterialTheme.typography.headlineMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            },
+                            navigationIcon = {
+                                if (inFolderDetail) {
+                                    IconButton(onClick = { viewModel.selectFolder(null) }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                    }
+                                } else if (inThemesScreen) {
+                                    IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.SETTINGS) }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                    }
+                                } else if (inLibrarySubScreen) {
+                                    IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.HOME) }) {
+                                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                                    }
+                                }
+                            },
+                            actions = {
+                                if (!inLibrarySubScreen) {
+                                    Box {
+                                        IconButton(onClick = { showTopMenu = true }) {
+                                            Icon(Icons.Default.MoreVert, contentDescription = "Menu")
+                                        }
+                                        DropdownMenu(
+                                            expanded = showTopMenu,
+                                            onDismissRequest = { showTopMenu = false }
+                                        ) {
                                             DropdownMenuItem(
-                                                text = {
-                                                    Text(
-                                                        if (uiState.gridColumns == cols) "$cols columns (current)"
-                                                        else "$cols columns"
-                                                    )
-                                                },
+                                                text = { Text("Refresh media") },
+                                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
                                                 onClick = {
                                                     showTopMenu = false
-                                                    viewModel.setGridColumns(cols, persistDefault = true)
+                                                    viewModel.syncMediaStore(fromUserPull = true)
                                                 }
                                             )
+                                            DropdownMenuItem(
+                                                text = { Text("Settings") },
+                                                leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                                onClick = {
+                                                    showTopMenu = false
+                                                    viewModel.openLibrarySection(LibrarySection.SETTINGS)
+                                                }
+                                            )
+                                            HorizontalDivider()
+                                            listOf(2, 3, 4, 5).forEach { cols ->
+                                                DropdownMenuItem(
+                                                    text = {
+                                                        Text(
+                                                            if (uiState.gridColumns == cols) "$cols columns (current)"
+                                                            else "$cols columns"
+                                                        )
+                                                    },
+                                                    onClick = {
+                                                        showTopMenu = false
+                                                        viewModel.setGridColumns(cols, persistDefault = true)
+                                                    }
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-                        },
-                        colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.background
+                            },
+                            colors = TopAppBarDefaults.topAppBarColors(
+                                containerColor = MaterialTheme.colorScheme.background
+                            )
                         )
-                    )
+                    }
                 }
             },
             bottomBar = {
@@ -649,64 +754,70 @@ fun SmartGalleryApp(
                         onRestoreTrash = { viewModel.restoreSelectedFromTrash() }
                     )
                 } else if (!inLibrarySubScreen) {
-                    val navColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        selectedTextColor = MaterialTheme.colorScheme.onBackground,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
-                        NavigationBarItem(
-                            selected = uiState.activeTab == GalleryTab.TIMELINE,
-                            onClick = handleTimelineTabClick,
-                            icon = {
-                                Icon(
-                                    if (uiState.activeTab == GalleryTab.TIMELINE) Icons.Filled.PhotoLibrary
-                                    else Icons.Outlined.PhotoLibrary,
-                                    contentDescription = "Photos"
-                                )
-                            },
-                            label = { Text("Photos", maxLines = 1, softWrap = false) },
-                            colors = navColors,
-                            modifier = Modifier.testTag("nav_tab_timeline")
+                    AnimatedVisibility(
+                        visible = !shouldHideBars,
+                        enter = slideInVertically(tween(200)) { it } + fadeIn(tween(180)),
+                        exit = slideOutVertically(tween(200)) { it } + fadeOut(tween(160))
+                    ) {
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            selectedTextColor = MaterialTheme.colorScheme.onBackground,
+                            indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        NavigationBarItem(
-                            selected = uiState.activeTab == GalleryTab.FOLDERS,
-                            onClick = handleFoldersTabClick,
-                            icon = {
-                                Icon(
-                                    if (uiState.activeTab == GalleryTab.FOLDERS) Icons.Filled.Folder
-                                    else Icons.Outlined.Folder,
-                                    contentDescription = "Albums"
-                                )
-                            },
-                            label = { Text("Albums", maxLines = 1, softWrap = false) },
-                            colors = navColors,
-                            modifier = Modifier.testTag("nav_tab_folders")
-                        )
-                        NavigationBarItem(
-                            selected = uiState.activeTab == GalleryTab.FAVORITES,
-                            onClick = handleFavoritesTabClick,
-                            icon = {
-                                Icon(
-                                    if (uiState.activeTab == GalleryTab.FAVORITES) Icons.Filled.Favorite
-                                    else Icons.Outlined.FavoriteBorder,
-                                    contentDescription = "Favorites"
-                                )
-                            },
-                            label = { Text("Favorites", maxLines = 1, softWrap = false) },
-                            colors = navColors,
-                            modifier = Modifier.testTag("nav_tab_favorites")
-                        )
-                        NavigationBarItem(
-                            selected = uiState.activeTab == GalleryTab.LIBRARY,
-                            onClick = handleLibraryTabClick,
-                            icon = { Icon(Icons.Outlined.VideoLibrary, contentDescription = "Library") },
-                            label = { Text("Library", maxLines = 1, softWrap = false) },
-                            colors = navColors,
-                            modifier = Modifier.testTag("nav_tab_library")
-                        )
+                        NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                            NavigationBarItem(
+                                selected = uiState.activeTab == GalleryTab.TIMELINE,
+                                onClick = handleTimelineTabClick,
+                                icon = {
+                                    Icon(
+                                        if (uiState.activeTab == GalleryTab.TIMELINE) Icons.Filled.PhotoLibrary
+                                        else Icons.Outlined.PhotoLibrary,
+                                        contentDescription = "Photos"
+                                    )
+                                },
+                                label = { Text("Photos", maxLines = 1, softWrap = false) },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_timeline")
+                            )
+                            NavigationBarItem(
+                                selected = uiState.activeTab == GalleryTab.FOLDERS,
+                                onClick = handleFoldersTabClick,
+                                icon = {
+                                    Icon(
+                                        if (uiState.activeTab == GalleryTab.FOLDERS) Icons.Filled.Folder
+                                        else Icons.Outlined.Folder,
+                                        contentDescription = "Albums"
+                                    )
+                                },
+                                label = { Text("Albums", maxLines = 1, softWrap = false) },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_folders")
+                            )
+                            NavigationBarItem(
+                                selected = uiState.activeTab == GalleryTab.FAVORITES,
+                                onClick = handleFavoritesTabClick,
+                                icon = {
+                                    Icon(
+                                        if (uiState.activeTab == GalleryTab.FAVORITES) Icons.Filled.Favorite
+                                        else Icons.Outlined.FavoriteBorder,
+                                        contentDescription = "Favorites"
+                                    )
+                                },
+                                label = { Text("Favorites", maxLines = 1, softWrap = false) },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_favorites")
+                            )
+                            NavigationBarItem(
+                                selected = uiState.activeTab == GalleryTab.LIBRARY,
+                                onClick = handleLibraryTabClick,
+                                icon = { Icon(Icons.Outlined.VideoLibrary, contentDescription = "Library") },
+                                label = { Text("Library", maxLines = 1, softWrap = false) },
+                                colors = navColors,
+                                modifier = Modifier.testTag("nav_tab_library")
+                            )
+                        }
                     }
                 }
             }
@@ -986,19 +1097,52 @@ fun SmartGalleryApp(
                                 BackHandler(enabled = uiState.activeViewerMedia == null) {
                                     viewModel.openLibrarySection(LibrarySection.HOME)
                                 }
+                                val systemDark = isSystemInDarkTheme()
+                                val effectiveDark = when (uiState.themeMode) {
+                                    AppThemeMode.SYSTEM -> systemDark
+                                    AppThemeMode.DARK -> true
+                                    AppThemeMode.LIGHT -> false
+                                }
+                                val themeLabel = when {
+                                    !effectiveDark -> "Light"
+                                    uiState.trueDarkAmoled -> "True Dark (AMOLED)"
+                                    uiState.themeMode == AppThemeMode.SYSTEM -> "System (Dark)"
+                                    else -> "Dark"
+                                }
+                                val glassSummary = if (uiState.liquidGlass.enabled) {
+                                    "Liquid Glass (${uiState.liquidGlass.quality.label})"
+                                } else {
+                                    "Material 3"
+                                }
                                 SettingsContent(
                                     autoLockVaultOnMinimize = uiState.autoLockVaultOnMinimize,
                                     defaultGridColumns = uiState.gridColumns,
-                                    liquidGlass = uiState.liquidGlass,
+                                    themesSummary = "$themeLabel • $glassSummary",
                                     hasAllFiles = hasAllFiles,
                                     hasManageMedia = hasManageMedia,
                                     onAutoLockChanged = { viewModel.setAutoLockVaultOnMinimize(it) },
                                     onDefaultColumnsChanged = { viewModel.setGridColumns(it, persistDefault = true) },
-                                    onLiquidGlassChanged = { cfg, persist -> viewModel.updateLiquidGlassConfig(cfg, persist) },
-                                    onResetLiquidGlass = { viewModel.resetLiquidGlassDefaults() },
+                                    onOpenThemes = { viewModel.openLibrarySection(LibrarySection.THEMES) },
                                     onRequestAllFiles = { SystemIntentHandler.requestManageExternalStorage(context) },
                                     onRequestManageMedia = { SystemIntentHandler.requestManageMediaPermission(context) },
                                     onOpenStorage = { viewModel.openLibrarySection(LibrarySection.STORAGE) }
+                                )
+                            }
+
+                            LibrarySection.THEMES -> {
+                                BackHandler(enabled = uiState.activeViewerMedia == null && !showLiquidGlassStudio) {
+                                    viewModel.openLibrarySection(LibrarySection.SETTINGS)
+                                }
+                                ThemesAndCustomizationsContent(
+                                    themeMode = uiState.themeMode,
+                                    trueDarkAmoled = uiState.trueDarkAmoled,
+                                    hideBarsOnScroll = uiState.hideBarsOnScroll,
+                                    liquidGlass = uiState.liquidGlass,
+                                    onThemeModeChanged = { viewModel.setThemeMode(it) },
+                                    onTrueDarkChanged = { viewModel.setTrueDarkAmoled(it) },
+                                    onHideBarsOnScrollChanged = { viewModel.setHideBarsOnScroll(it) },
+                                    onLiquidGlassChanged = { cfg, persist -> viewModel.updateLiquidGlassConfig(cfg, persist) },
+                                    onOpenStudio = { showLiquidGlassStudio = true }
                                 )
                             }
                         }
@@ -1013,6 +1157,10 @@ fun SmartGalleryApp(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
+                    .graphicsLayer {
+                        translationY = -topBarHidePx * barsHideProgress
+                        alpha = (1f - barsHideProgress * 1.15f).coerceIn(0f, 1f)
+                    }
             ) {
                 LiquidGlassTopBarPill(
                     backdrop = backdrop,
@@ -1094,7 +1242,12 @@ fun SmartGalleryApp(
                             GalleryTab.LIBRARY -> handleLibraryTabClick()
                         }
                     },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer {
+                            translationY = bottomBarHidePx * barsHideProgress
+                            alpha = (1f - barsHideProgress * 1.15f).coerceIn(0f, 1f)
+                        }
                 )
             }
 
@@ -1140,7 +1293,17 @@ fun SmartGalleryApp(
                 onMoveToVault = { target -> viewModel.moveMediaToVault(target.fileHash) },
                 onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
                 onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) },
-                onMissingMedia = { target -> viewModel.reportMissingMedia(target.fileHash) }
+                onMissingMedia = { target -> viewModel.reportMissingMedia(target.fileHash) },
+                liquidGlassConfig = uiState.liquidGlass
+            )
+        }
+
+        if (showLiquidGlassStudio) {
+            LiquidGlassStudioDialog(
+                config = uiState.liquidGlass,
+                onConfigChange = { cfg, persist -> viewModel.updateLiquidGlassConfig(cfg, persist) },
+                onReset = { viewModel.resetLiquidGlassDefaults() },
+                onDismiss = { showLiquidGlassStudio = false }
             )
         }
 
@@ -1973,13 +2136,12 @@ private fun StorageProfilingContent(
 private fun SettingsContent(
     autoLockVaultOnMinimize: Boolean,
     defaultGridColumns: Int,
-    liquidGlass: LiquidGlassConfig,
+    themesSummary: String,
     hasAllFiles: Boolean,
     hasManageMedia: Boolean,
     onAutoLockChanged: (Boolean) -> Unit,
     onDefaultColumnsChanged: (Int) -> Unit,
-    onLiquidGlassChanged: (LiquidGlassConfig, Boolean) -> Unit,
-    onResetLiquidGlass: () -> Unit,
+    onOpenThemes: () -> Unit,
     onRequestAllFiles: () -> Unit,
     onRequestManageMedia: () -> Unit,
     onOpenStorage: () -> Unit
@@ -2029,10 +2191,16 @@ private fun SettingsContent(
         }
 
         Text(
-            text = "Display",
+            text = "Appearance",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp)
+        )
+        LibraryRowCard(
+            icon = Icons.Default.Palette,
+            title = "Themes & customizations",
+            subtitle = themesSummary,
+            onClick = onOpenThemes
         )
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -2056,12 +2224,6 @@ private fun SettingsContent(
                 }
             }
         }
-
-        LiquidGlassStudioCard(
-            config = liquidGlass,
-            onConfigChange = onLiquidGlassChanged,
-            onReset = onResetLiquidGlass
-        )
 
         Text(
             text = "Storage",
@@ -2101,6 +2263,287 @@ private fun SettingsContent(
                         subtitle = "Skip extra system delete confirmation prompts",
                         granted = hasManageMedia,
                         onAllow = onRequestManageMedia
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemesAndCustomizationsContent(
+    themeMode: AppThemeMode,
+    trueDarkAmoled: Boolean,
+    hideBarsOnScroll: Boolean,
+    liquidGlass: LiquidGlassConfig,
+    onThemeModeChanged: (AppThemeMode) -> Unit,
+    onTrueDarkChanged: (Boolean) -> Unit,
+    onHideBarsOnScrollChanged: (Boolean) -> Unit,
+    onLiquidGlassChanged: (LiquidGlassConfig, Boolean) -> Unit,
+    onOpenStudio: () -> Unit
+) {
+    val systemDark = isSystemInDarkTheme()
+    val effectiveDark = when (themeMode) {
+        AppThemeMode.SYSTEM -> systemDark
+        AppThemeMode.DARK -> true
+        AppThemeMode.LIGHT -> false
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text(
+            text = "Background theme",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    AppThemeMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = themeMode == mode,
+                            onClick = { onThemeModeChanged(mode) },
+                            label = { Text(mode.label) }
+                        )
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (effectiveDark) 1f else 0.45f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "True dark (AMOLED)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (effectiveDark) {
+                                "Uses pure #000000 black backgrounds for OLED displays."
+                            } else {
+                                "Available when Dark theme is active."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = trueDarkAmoled,
+                        enabled = effectiveDark,
+                        onCheckedChange = onTrueDarkChanged
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Liquid Glass",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Liquid Glass",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (liquidGlass.enabled) {
+                                "Active on floating bars, menus, sheets & dialogs (${liquidGlass.quality.label})."
+                            } else {
+                                "Off — standard Material 3 (zero extra GPU cost)."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = liquidGlass.enabled,
+                        onCheckedChange = { onLiquidGlassChanged(liquidGlass.copy(enabled = it), true) }
+                    )
+                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (liquidGlass.enabled) 1f else 0.45f)
+                        .clickable(enabled = liquidGlass.enabled, onClick = onOpenStudio)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Tune,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Customize Liquid Glass",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (liquidGlass.enabled) {
+                                "Open live studio with pinned preview, tint, blur & nav bar size"
+                            } else {
+                                "Turn on Liquid Glass to customize"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (liquidGlass.enabled) 1f else 0.45f)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Glass on viewer bottom bar",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Applies Liquid Glass to Share/Edit/Info/Trash/More pill only. Keeps the More menu plain for readability.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = liquidGlass.viewerControlsLiquidGlass,
+                        enabled = liquidGlass.enabled,
+                        onCheckedChange = {
+                            onLiquidGlassChanged(liquidGlass.copy(viewerControlsLiquidGlass = it), true)
+                        }
+                    )
+                }
+            }
+        }
+
+        Text(
+            text = "Navigation & bars",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(vertical = 4.dp)) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Hide bars while scrolling",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Slides top and bottom bars out of the way when scrolling down.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = hideBarsOnScroll,
+                        onCheckedChange = onHideBarsOnScrollChanged
+                    )
+                }
+
+                HorizontalDivider(
+                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f),
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .alpha(if (liquidGlass.enabled) 1f else 0.45f)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Detach search button",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = if (liquidGlass.enabled) {
+                                "Shows Search as a separate floating circular glass button. When off, tapping anywhere on the top bar opens search."
+                            } else {
+                                "Requires Liquid Glass. Tapping anywhere on the top bar still opens search."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = liquidGlass.detachSearchButton,
+                        enabled = liquidGlass.enabled,
+                        onCheckedChange = {
+                            onLiquidGlassChanged(liquidGlass.copy(detachSearchButton = it), true)
+                        }
                     )
                 }
             }
