@@ -3,7 +3,6 @@ package com.smartgallery.core.ai
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Debug
-import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -13,6 +12,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.smartgallery.BuildConfig
 import com.smartgallery.SmartGalleryApplication
 import com.smartgallery.core.settings.AppPreferences
 import com.smartgallery.data.local.SmartGalleryDatabase
@@ -166,10 +166,18 @@ class AiIndexingWorker(
             }
         }
 
-        val preferredBackend = OrtBackend.entries.firstOrNull { it.name == settings.aiVisionBackend }
-            ?: OrtBackend.DEFAULT_CPU
-        val preferredOpt = OrtOptProfile.entries.firstOrNull { it.name == settings.aiVisionOptProfile }
-            ?: OrtOptProfile.BASIC_OPT
+        val preferredBackend = if (BuildConfig.IS_DEV_BUILD) {
+            OrtBackend.entries.firstOrNull { it.name == settings.aiVisionBackend }
+                ?: variant.fixedVisionBackend
+        } else {
+            variant.fixedVisionBackend
+        }
+        val preferredOpt = if (BuildConfig.IS_DEV_BUILD) {
+            OrtOptProfile.entries.firstOrNull { it.name == settings.aiVisionOptProfile }
+                ?: variant.fixedVisionOptProfile
+        } else {
+            variant.fixedVisionOptProfile
+        }
 
         // Reclaim thumbnail memory if available RAM is under 2.2 GB before loading ONNX Runtime
         val am = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -208,10 +216,15 @@ class AiIndexingWorker(
                     peakNativeHeapMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f),
                     lastBackendUsed = loaded.backend.label,
                     lastOptProfileUsed = loaded.actualProfile.label,
-                    message = if (loaded.fallbackUsed) {
-                        "Loaded using low-RAM fallback (${loaded.actualProfile.label})"
+                    message = if (BuildConfig.IS_DEV_BUILD) {
+                        if (loaded.fallbackUsed) {
+                            "Loaded using low-RAM fallback (${loaded.actualProfile.label})"
+                        } else {
+                            "Indexing with ${loaded.backend.label}"
+                        }
                     } else {
-                        "Indexing with ${loaded.backend.label}"
+                        if (loaded.fallbackUsed) "Indexing photos (low-memory mode)…"
+                        else "Indexing photos…"
                     },
                     isManualRun = isManual
                 )

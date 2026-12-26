@@ -285,12 +285,20 @@ fun AiModelsScreen(
                     }
                 }
                 Text(
-                    text = "Offline on-device inference (CPU / XNNPACK). Only one variant is active at a time. Device RAM: ${String.format(Locale.US, "%.1f GB", totalRamGb)}.",
+                    text = if (BuildConfig.IS_DEV_BUILD) {
+                        "Offline on-device inference (CPU / XNNPACK). Only one variant is active at a time. Device RAM: ${String.format(Locale.US, "%.1f GB", totalRamGb)}."
+                    } else {
+                        "Runs completely offline on your device. Only one variant is active at a time. Device RAM: ${String.format(Locale.US, "%.1f GB", totalRamGb)}."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "License: ${plugin.licenseName} (Apple Sample Code License) • Pinned tag ${plugin.pinnedRevision}",
+                    text = if (BuildConfig.IS_DEV_BUILD) {
+                        "License: ${plugin.licenseName} (Apple Sample Code License) • Pinned tag ${plugin.pinnedRevision}"
+                    } else {
+                        "License: ${plugin.licenseName} (Apple Sample Code License)"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1144,7 +1152,7 @@ fun AiModelsScreen(
         )
     }
 
-    if (showTestAlbumPicker) {
+    if (BuildConfig.IS_DEV_BUILD && showTestAlbumPicker) {
         AlbumPickerSheet(
             title = "Choose test album",
             destinations = availableFolders,

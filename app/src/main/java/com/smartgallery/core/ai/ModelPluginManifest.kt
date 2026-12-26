@@ -51,7 +51,11 @@ data class AiModelVariant(
     val visionFileName: String,
     val textFileName: String,
     val tokenizerFileName: String,
-    val tokenizerConfigFileName: String
+    val tokenizerConfigFileName: String,
+    val fixedVisionBackend: OrtBackend,
+    val fixedVisionOptProfile: OrtOptProfile,
+    val fixedTextBackend: OrtBackend,
+    val fixedTextOptProfile: OrtOptProfile
 ) {
     val totalBytes: Long get() = files.sumOf { it.exactBytes }
 }
@@ -136,7 +140,14 @@ object AiPluginRegistry {
         visionFileName = "vision_model.onnx",
         textFileName = "text_model.onnx",
         tokenizerFileName = "tokenizer.json",
-        tokenizerConfigFileName = "tokenizer_config.json"
+        tokenizerConfigFileName = "tokenizer_config.json",
+        // Verified via Xiaomi 2511FPC34I 4×2 matrix:
+        // Vision XNNPACK produced 512/512 NaN/Inf; Default CPU + NO_OPT was fastest (133ms) and lowest RAM (25.8MB).
+        fixedVisionBackend = OrtBackend.DEFAULT_CPU,
+        fixedVisionOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
+        // Text XNNPACK + BASIC_OPT was 7.4× faster (196.7ms vs 1449.7ms), half RAM (61.9MB vs 128.7MB), cos=0.99998.
+        fixedTextBackend = OrtBackend.XNNPACK,
+        fixedTextOptProfile = OrtOptProfile.BASIC_OPT
     )
 
     val MOBILECLIP2_S2 = AiModelVariant(
@@ -180,7 +191,14 @@ object AiPluginRegistry {
         visionFileName = "vision_model.onnx",
         textFileName = "text_model.onnx",
         tokenizerFileName = "tokenizer.json",
-        tokenizerConfigFileName = "tokenizer_config.json"
+        tokenizerConfigFileName = "tokenizer_config.json",
+        // Verified via Xiaomi 2511FPC34I 4×2 matrix:
+        // Vision XNNPACK produced 512/512 NaN/Inf; Default CPU + NO_OPT was fastest (286ms) and lowest RAM (75.6MB).
+        fixedVisionBackend = OrtBackend.DEFAULT_CPU,
+        fixedVisionOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
+        // Text XNNPACK + BASIC_OPT was 7.6× faster (193.0ms vs 1468.3ms), half RAM (61.8MB vs 128.6MB), cos=0.99998.
+        fixedTextBackend = OrtBackend.XNNPACK,
+        fixedTextOptProfile = OrtOptProfile.BASIC_OPT
     )
 
     val MOBILECLIP2_PLUGIN = AiModelPlugin(

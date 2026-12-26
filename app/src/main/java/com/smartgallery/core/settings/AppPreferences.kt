@@ -84,8 +84,8 @@ data class AppSettingsState(
     val activeAiModelId: String? = null,
     val aiIndexingScheduleMode: String = "IDLE_CHARGING",
     val aiVisionBackend: String = "DEFAULT_CPU",
-    val aiTextBackend: String = "DEFAULT_CPU",
-    val aiVisionOptProfile: String = "BASIC_OPT",
+    val aiTextBackend: String = "XNNPACK",
+    val aiVisionOptProfile: String = "NO_OPT_NO_ARENA",
     val aiTextOptProfile: String = "BASIC_OPT"
 )
 
@@ -209,8 +209,8 @@ class AppPreferences(private val context: Context) {
             activeAiModelId = prefs[KEY_ACTIVE_AI_MODEL_ID]?.takeIf { it.isNotBlank() },
             aiIndexingScheduleMode = prefs[KEY_AI_INDEX_SCHEDULE_MODE] ?: "IDLE_CHARGING",
             aiVisionBackend = prefs[KEY_AI_VISION_BACKEND] ?: "DEFAULT_CPU",
-            aiTextBackend = prefs[KEY_AI_TEXT_BACKEND] ?: "DEFAULT_CPU",
-            aiVisionOptProfile = prefs[KEY_AI_VISION_OPT_PROFILE] ?: "BASIC_OPT",
+            aiTextBackend = prefs[KEY_AI_TEXT_BACKEND] ?: "XNNPACK",
+            aiVisionOptProfile = prefs[KEY_AI_VISION_OPT_PROFILE] ?: "NO_OPT_NO_ARENA",
             aiTextOptProfile = prefs[KEY_AI_TEXT_OPT_PROFILE] ?: "BASIC_OPT"
         )
     }

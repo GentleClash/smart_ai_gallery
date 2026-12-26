@@ -1599,10 +1599,18 @@ fun SmartGalleryApp(
             }
             delay(450L)
             semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) "AI search…" else "Smart search…"
-            val backend = com.smartgallery.core.ai.OrtBackend.entries.firstOrNull { it.name == uiState.aiTextBackend }
-                ?: com.smartgallery.core.ai.OrtBackend.DEFAULT_CPU
-            val opt = com.smartgallery.core.ai.OrtOptProfile.entries.firstOrNull { it.name == uiState.aiTextOptProfile }
-                ?: com.smartgallery.core.ai.OrtOptProfile.BASIC_OPT
+            val backend = if (BuildConfig.IS_DEV_BUILD) {
+                com.smartgallery.core.ai.OrtBackend.entries.firstOrNull { it.name == uiState.aiTextBackend }
+                    ?: variant.fixedTextBackend
+            } else {
+                variant.fixedTextBackend
+            }
+            val opt = if (BuildConfig.IS_DEV_BUILD) {
+                com.smartgallery.core.ai.OrtOptProfile.entries.firstOrNull { it.name == uiState.aiTextOptProfile }
+                    ?: variant.fixedTextOptProfile
+            } else {
+                variant.fixedTextOptProfile
+            }
             val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
             val result = runCatching {
                 val runner = com.smartgallery.core.ai.DevVerificationRunner(

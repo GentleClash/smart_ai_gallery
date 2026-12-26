@@ -90,8 +90,8 @@ data class GalleryUiState(
     val activeAiModelId: String? = null,
     val aiIndexingScheduleMode: String = "IDLE_CHARGING",
     val aiVisionBackend: String = "DEFAULT_CPU",
-    val aiTextBackend: String = "DEFAULT_CPU",
-    val aiVisionOptProfile: String = "BASIC_OPT",
+    val aiTextBackend: String = "XNNPACK",
+    val aiVisionOptProfile: String = "NO_OPT_NO_ARENA",
     val aiTextOptProfile: String = "BASIC_OPT"
 )
 
