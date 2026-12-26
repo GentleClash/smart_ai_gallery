@@ -131,6 +131,7 @@ fun AiModelsScreen(
     var failureCount by remember { mutableIntStateOf(0) }
     var failuresList by remember { mutableStateOf<List<IndexingFailureEntity>>(emptyList()) }
     var diskBytes by remember { mutableStateOf(0L) }
+    var variantDiskBytes by remember { mutableStateOf<Map<String, Long>>(emptyMap()) }
     var thermal by remember { mutableStateOf(ThermalMonitor.readSnapshot(context)) }
     var crashStatus by remember { mutableStateOf(crashGuard.getStatus()) }
 
@@ -159,7 +160,11 @@ fun AiModelsScreen(
         withContext(Dispatchers.IO) {
             val installed = pluginManager.getInstalledVariantForPlugin(AiPluginRegistry.MOBILECLIP2_PLUGIN_ID)
             installedVariant = installed
-            diskBytes = installed?.let { pluginManager.getVariantDiskBytes(it) } ?: 0L
+            val sizes = AiPluginRegistry.MOBILECLIP2_PLUGIN.variants.associate { v ->
+                v.modelId to pluginManager.getVariantDiskBytes(v)
+            }
+            variantDiskBytes = sizes
+            diskBytes = installed?.let { sizes[it.modelId] } ?: 0L
             totalPublicImages = dao.getPublicImageCount()
             if (installed != null) {
                 embeddedCount = dao.getEmbeddedCountForModel(installed.modelId)
@@ -383,6 +388,7 @@ fun AiModelsScreen(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val partialBytes = variantDiskBytes[variant.modelId] ?: 0L
                         if (!isInstalled) {
                             Button(
                                 enabled = !anyDownloading,
@@ -401,6 +407,21 @@ fun AiModelsScreen(
                                     else if (installedVariant != null) "Switch & download"
                                     else "Download"
                                 )
+                            }
+                            if (partialBytes > 0L && !anyDownloading) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            val freed = pluginManager.uninstallVariant(variant)
+                                            refreshTick++
+                                            onStatusMessage("Cleared partial files (${StorageProfiler.formatBytes(freed)})")
+                                        }
+                                    }
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Clear ${StorageProfiler.formatBytes(partialBytes)}", maxLines = 1)
+                                }
                             }
                         } else {
                             FilledTonalButton(

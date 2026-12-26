@@ -230,7 +230,7 @@ class ModelPluginManager(context: Context) {
                     if (!fileBytes.second.equals(spec.sha256, ignoreCase = true)) {
                         tmpFile.delete()
                         throw IllegalStateException(
-                            "SHA-256 mismatch for ${spec.relativePath}"
+                            "SHA-256 mismatch for ${spec.relativePath} (expected ${spec.sha256.take(12)}…, got ${fileBytes.second.take(12)}…)"
                         )
                     }
 

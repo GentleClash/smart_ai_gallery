@@ -1318,7 +1318,24 @@ fun SmartGalleryApp(
                                         onClearBucket = { viewModel.clearStorageBucket(it.id) },
                                         onClearAllCaches = { viewModel.clearAllCaches() },
                                         onEmptyTrash = { viewModel.emptyAllTrash(trashedMedia.map { it.fileHash }) },
-                                        onUnlockVault = { viewModel.openLibrarySection(LibrarySection.VAULT) }
+                                        onUnlockVault = { viewModel.openLibrarySection(LibrarySection.VAULT) },
+                                        onDeleteModels = {
+                                            com.smartgallery.core.ai.AiIndexingWorker.cancelAll(context)
+                                            val app = context.applicationContext as? SmartGalleryApplication
+                                            app?.mobileClipRuntime?.unloadTextSession()
+                                            app?.inferenceCrashGuard?.reset()
+                                            viewModel.setActiveAiModelId(null)
+                                            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                                val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
+                                                com.smartgallery.core.ai.AiPluginRegistry.ALL_PLUGINS
+                                                    .flatMap { it.variants }
+                                                    .forEach { v ->
+                                                        dao.deleteEmbeddingsForModel(v.modelId)
+                                                        dao.clearFailuresForModel(v.modelId)
+                                                    }
+                                            }
+                                            viewModel.clearStorageBucket(com.smartgallery.core.storage.StorageBucketId.AI_MODELS)
+                                        }
                                     )
                                 }
 
@@ -2580,9 +2597,11 @@ private fun StorageProfilingContent(
     onClearBucket: (StorageBucket) -> Unit,
     onClearAllCaches: () -> Unit,
     onEmptyTrash: () -> Unit,
-    onUnlockVault: () -> Unit
+    onUnlockVault: () -> Unit,
+    onDeleteModels: () -> Unit
 ) {
     var confirmEmptyTrash by remember { mutableStateOf(false) }
+    var confirmDeleteModels by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -2738,6 +2757,16 @@ private fun StorageProfilingContent(
                                     Text("Unlock", color = MaterialTheme.colorScheme.primary)
                                 }
                             }
+                            StorageBucketAction.DELETE_MODELS -> {
+                                if (bucket.bytes > 0L) {
+                                    TextButton(
+                                        onClick = { confirmDeleteModels = true },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                    ) {
+                                        Text("Delete", color = MaterialTheme.colorScheme.tertiary)
+                                    }
+                                }
+                            }
                             StorageBucketAction.INFO_ONLY -> Unit
                         }
                     }
@@ -2764,6 +2793,31 @@ private fun StorageProfilingContent(
             },
             dismissButton = {
                 TextButton(onClick = { confirmEmptyTrash = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (confirmDeleteModels) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteModels = false },
+            title = { Text("Delete AI models & partial files?") },
+            text = {
+                Text("This removes all downloaded or partial AI model files and clears their cached search embeddings. Your photos and albums are not affected.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteModels = false
+                        onDeleteModels()
+                    }
+                ) {
+                    Text("Delete models")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteModels = false }) {
                     Text("Cancel")
                 }
             }

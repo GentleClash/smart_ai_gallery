@@ -19,6 +19,7 @@ enum class StorageBucketAction {
     CLEAR_CACHE,
     EMPTY_TRASH,
     UNLOCK_VAULT,
+    DELETE_MODELS,
     INFO_ONLY
 }
 
@@ -110,11 +111,11 @@ class StorageProfiler(
                 StorageBucket(
                     id = StorageBucketId.AI_MODELS,
                     title = "AI models & plugins",
-                    subtitle = "Downloaded offline models (manage or uninstall in Settings → AI models)",
+                    subtitle = "Downloaded offline models and partial download files",
                     bytes = aiBytes,
                     itemCount = aiCount.takeIf { it > 0 },
                     colorArgb = 0xFF38BDF8,
-                    action = StorageBucketAction.INFO_ONLY
+                    action = StorageBucketAction.DELETE_MODELS
                 ),
                 StorageBucket(
                     id = StorageBucketId.TRASH,
@@ -173,6 +174,12 @@ class StorageProfiler(
                 // Properly clear Coil's memory & disk cache before removing remaining temp files
                 runCatching { clearImageCachesCallback?.invoke() }
                 deleteOtherCache(setOf("motion_photos"))
+                bytes
+            }
+            StorageBucketId.AI_MODELS -> {
+                val dir = File(context.filesDir, "ai_plugins")
+                val (bytes, _) = measureDirectory(dir)
+                deleteDirectoryContents(dir)
                 bytes
             }
             else -> 0L

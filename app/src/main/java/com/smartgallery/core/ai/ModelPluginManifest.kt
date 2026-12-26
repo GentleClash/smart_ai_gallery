@@ -130,7 +130,7 @@ object AiPluginRegistry {
                 relativePath = "s0/preprocessor_config.json",
                 localFileName = "preprocessor_config.json",
                 exactBytes = 284L,
-                sha256 = "8c1c02280bd0edb8257c0c475e1cf06d936f5ff3a37bc13d1e9db9674356803"
+                sha256 = "8c1c02280bd0edb8257c70c475e1cf06d936f5ff3a37bc13d1e9db9674356803"
             )
         ) + SHARED_TOKENIZER_FILES,
         visionFileName = "vision_model.onnx",
@@ -174,7 +174,7 @@ object AiPluginRegistry {
                 relativePath = "s2/preprocessor_config.json",
                 localFileName = "preprocessor_config.json",
                 exactBytes = 284L,
-                sha256 = "8c1c02280bd0edb8257c0c475e1cf06d936f5ff3a37bc13d1e9db9674356803"
+                sha256 = "8c1c02280bd0edb8257c70c475e1cf06d936f5ff3a37bc13d1e9db9674356803"
             )
         ) + SHARED_TOKENIZER_FILES,
         visionFileName = "vision_model.onnx",
