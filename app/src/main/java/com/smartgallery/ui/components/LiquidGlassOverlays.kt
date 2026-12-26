@@ -393,82 +393,27 @@ fun RecentSearchChipsStrip(
 }
 
 /**
- * Floating Liquid Glass selection action pill for selected photos/videos.
+ * Unified floating Liquid Glass action pill rendered from shared [BarActionSpec] entries.
+ * Used for media selection, album selection, and the Settings live preview.
  */
 @Composable
-fun LiquidGlassSelectionActionPill(
+fun LiquidGlassActionBarPill(
+    actions: List<BarActionSpec>,
     backdrop: Backdrop,
     quality: LiquidGlassQuality,
     config: LiquidGlassConfig,
-    allFavorited: Boolean,
-    onShare: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onCopy: () -> Unit,
-    onMove: () -> Unit,
-    onVault: () -> Unit,
-    onTrash: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    applyNavigationBarsPadding: Boolean = true,
+    isLightBackdrop: Boolean = isLightAppBackdrop()
 ) {
-    val isLightBackdrop = isLightAppBackdrop()
     val useDarkFg = isLightGlassSurface(config, isLightBackdrop = isLightBackdrop)
     val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color.White.copy(alpha = 0.88f)
-
-    LiquidGlassContainer(
-        shape = RoundedCornerShape(percent = if (config.navCornerRound) 50 else 30),
-        backdrop = backdrop,
-        quality = quality,
-        config = config,
-        refractionHeight = (config.navHeightDp * 0.28f).dp,
-        refractionAmount = (config.navHeightDp * 0.44f).dp,
-        shadowRadius = 20.dp,
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(bottom = config.navBottomMarginDp.dp)
-            .fillMaxWidth(config.navWidthPercent)
-            .height(config.navHeightDp.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(config.navButtonSpacingDp.dp)
-        ) {
-            GlassActionItem(selected = false, icon = Icons.Default.Share, label = "Share", fgColor = fgColor, onClick = onShare, modifier = Modifier.weight(1f))
-            GlassActionItem(
-                selected = allFavorited,
-                icon = if (allFavorited) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                label = if (allFavorited) "Unfav" else "Fav",
-                fgColor = fgColor,
-                onClick = onToggleFavorite,
-                modifier = Modifier.weight(1f)
-            )
-            GlassActionItem(selected = false, icon = Icons.Default.ContentCopy, label = "Copy", fgColor = fgColor, onClick = onCopy, modifier = Modifier.weight(1f))
-            GlassActionItem(selected = false, icon = Icons.AutoMirrored.Filled.DriveFileMove, label = "Move", fgColor = fgColor, onClick = onMove, modifier = Modifier.weight(1f))
-            GlassActionItem(selected = false, icon = Icons.Default.Lock, label = "Vault", fgColor = fgColor, onClick = onVault, modifier = Modifier.weight(1f))
-            GlassActionItem(selected = false, icon = Icons.Default.DeleteOutline, label = "Trash", fgColor = fgColor, onClick = onTrash, modifier = Modifier.weight(1f))
-        }
+    val itemSpacing = if (actions.size >= 5) {
+        config.navButtonSpacingDp.coerceAtMost(6f).dp
+    } else {
+        config.navButtonSpacingDp.dp
     }
-}
-
-/**
- * Floating Liquid Glass action pill for whole-album selection (Rename, Copy, Move, Delete to Trash).
- */
-@Composable
-fun LiquidGlassAlbumActionPill(
-    backdrop: Backdrop,
-    quality: LiquidGlassQuality,
-    config: LiquidGlassConfig,
-    canRename: Boolean,
-    onRename: () -> Unit,
-    onCopy: () -> Unit,
-    onMove: () -> Unit,
-    onDelete: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val isLightBackdrop = isLightAppBackdrop()
-    val useDarkFg = isLightGlassSurface(config, isLightBackdrop = isLightBackdrop)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color.White.copy(alpha = 0.88f)
+    val horizontalPad = if (actions.size >= 5) 4.dp else 8.dp
 
     LiquidGlassContainer(
         shape = RoundedCornerShape(percent = if (config.navCornerRound) 50 else 30),
@@ -479,7 +424,7 @@ fun LiquidGlassAlbumActionPill(
         refractionAmount = (config.navHeightDp * 0.44f).dp,
         shadowRadius = 20.dp,
         modifier = modifier
-            .navigationBarsPadding()
+            .then(if (applyNavigationBarsPadding) Modifier.navigationBarsPadding() else Modifier)
             .padding(bottom = config.navBottomMarginDp.dp)
             .fillMaxWidth(config.navWidthPercent)
             .height(config.navHeightDp.dp)
@@ -487,43 +432,21 @@ fun LiquidGlassAlbumActionPill(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 8.dp),
+                .padding(horizontal = horizontalPad),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(config.navButtonSpacingDp.dp)
+            horizontalArrangement = Arrangement.spacedBy(itemSpacing)
         ) {
-            GlassActionItem(
-                selected = false,
-                icon = Icons.Default.DriveFileRenameOutline,
-                label = "Rename",
-                fgColor = fgColor,
-                enabled = canRename,
-                onClick = onRename,
-                modifier = Modifier.weight(1f)
-            )
-            GlassActionItem(
-                selected = false,
-                icon = Icons.Default.ContentCopy,
-                label = "Copy",
-                fgColor = fgColor,
-                onClick = onCopy,
-                modifier = Modifier.weight(1f)
-            )
-            GlassActionItem(
-                selected = false,
-                icon = Icons.AutoMirrored.Filled.DriveFileMove,
-                label = "Move",
-                fgColor = fgColor,
-                onClick = onMove,
-                modifier = Modifier.weight(1f)
-            )
-            GlassActionItem(
-                selected = false,
-                icon = Icons.Default.DeleteOutline,
-                label = "Delete",
-                fgColor = MaterialTheme.colorScheme.tertiary,
-                onClick = onDelete,
-                modifier = Modifier.weight(1f)
-            )
+            actions.forEach { action ->
+                GlassActionItem(
+                    selected = action.selected,
+                    icon = action.icon,
+                    label = action.label,
+                    fgColor = if (action.isDestructive) MaterialTheme.colorScheme.tertiary else fgColor,
+                    enabled = action.enabled,
+                    onClick = action.onClick,
+                    modifier = Modifier.weight(1f)
+                )
+            }
         }
     }
 }
@@ -544,7 +467,7 @@ private fun GlassActionItem(
             .clip(RoundedCornerShape(24.dp))
             .background(if (selected) GlassActivePill else Color.Transparent)
             .clickable(enabled = enabled, onClick = onClick)
-            .padding(vertical = 8.dp),
+            .padding(vertical = 8.dp, horizontal = 2.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -560,7 +483,8 @@ private fun GlassActionItem(
             style = MaterialTheme.typography.labelSmall,
             color = if (selected) MaterialTheme.colorScheme.primary else fgColor,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

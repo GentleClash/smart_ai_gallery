@@ -4,16 +4,16 @@ A fast, local-first Android gallery app built with Kotlin and Jetpack Compose, d
 
 ## Status
 
-**Current release:** [`v0.2.5`](https://github.com/GentleClash/smart_ai_gallery/releases/latest) — Core Gallery & File Management with Undo actions, searchable case-insensitive album pickers, batch Copy, smooth tab swiping and viewer transitions, and scoped search across Photos, Albums, Favorites, and Settings. Requires **Android 12+ (`minSdk 31`, `targetSdk 36`)**. On-device AI search and grouping features are planned next.
+**Current release:** [`v0.2.6`](https://github.com/GentleClash/smart_ai_gallery/releases/latest) — Core Gallery & File Management with unified action bars across Material 3 and Liquid Glass, Nav/Select/Albums live studio previews, smooth screen/search/settings/viewer transitions, Undo actions, searchable case-insensitive album pickers, and batch Copy. Requires **Android 12+ (`minSdk 31`, `targetSdk 36`)**. On-device AI search and grouping features are planned next.
 
 ## Features
 
-- **Fast browsing & smooth navigation** — Multi-core device media indexing, date-grouped timeline, swipeable tabs, pinch-to-zoom grid (2–6 columns), auto-hiding scrollbar with date indicator, and pull-to-refresh.
+- **Fast browsing & smooth navigation** — Multi-core device media indexing, date-grouped timeline, swipeable tabs, smooth transitions across Search, albums, Settings, Themes, Storage, Trash, Vault, and the viewer, pinch-to-zoom grid (2–6 columns), auto-hiding scrollbar with date indicator, and pull-to-refresh.
 - **Scoped search** — Dedicated search screens cover **Photos** (with recent 5 search history and cached repeat queries), **Albums** (album names only), inside individual albums, **Favorites**, and **Settings** (with highlighted query matches).
 - **Photos & albums management** — Long-press and glide range selection on both Photos and Albums, **Copy**, **Move**, **Rename**, and **Delete** (to 30-day Trash) with inline **Undo** on floating status banners, searchable case-insensitive **Move To / Copy To** album sheets with quick album creation, anchored `Select all` on Photos (up to 100 items at a time), batched media scans, and automatic cleanup of missing items.
 - **Full-screen viewer & media playback** — Smooth expanding swipeable viewer with deep zoom for high- and low-resolution images, Motion Photo detection and playback, hardware-decoded video playback with double-tap seek, and EXIF/file details.
 - **Privacy & safety** — Biometric or PIN-protected Private Vault that auto-locks when leaving the app, 30-day Trash with restore, required storage permission setup on launch, and plain Material 3 menus and confirmation dialogs.
-- **Themes & Liquid Glass** — Dedicated **Themes & customizations** screen with `System` / `Dark` / `Light` modes, **True dark (AMOLED)** pure black backgrounds with clear card contrast, velocity-gated auto-hiding bars, and an optional Liquid Glass style for floating bars and pills with a pinned live preview studio and centralized surface configuration.
+- **Themes & Liquid Glass** — Dedicated **Themes & customizations** screen with `System` / `Dark` / `Light` modes, **True dark (AMOLED)** pure black backgrounds with clear card contrast, velocity-gated auto-hiding bars, and an optional Liquid Glass style for floating bars and pills with shared action definitions and a pinned live preview studio (`Nav`, `Select`, and `Albums` bars).
 - **Storage & backup** — Storage overview with **Motion photo clips**, **Image & app cache** (clears Coil memory/disk cache and temporary files), **Trash** (also cleans orphaned files when emptying), locked **Private Vault** entry (unlock to view size), and **Other** app data, plus **JSON export and import** (`YYYY-MM` dated filenames).
 
 ## Downloads

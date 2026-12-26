@@ -75,6 +75,12 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+private enum class StudioPreviewBar(val label: String) {
+    NAV("Nav"),
+    SELECT("Select"),
+    ALBUMS("Albums")
+}
+
 /**
  * Floating Liquid Glass Studio dialog with a **pinned live preview** at the top and a scrollable
  * controls area beneath, so adjusting Height, Width, Spacing, Margin, Blur, Tint, etc. stays
@@ -104,6 +110,7 @@ fun LiquidGlassStudioDialog(
     var previewDark by remember { mutableStateOf(true) }
     var previewMoving by remember { mutableStateOf(true) }
     var previewActiveTab by remember { mutableStateOf(GalleryTab.TIMELINE) }
+    var previewBar by remember { mutableStateOf(StudioPreviewBar.NAV) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -152,22 +159,45 @@ fun LiquidGlassStudioDialog(
                 }
 
                 // Pinned live interactive preview
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                     LiquidGlassStudioPreview(
                         config = config,
                         quality = previewQuality,
                         isDark = previewDark,
                         isMoving = previewMoving,
                         activeTab = previewActiveTab,
+                        previewBar = previewBar,
                         onToggleDark = { previewDark = !previewDark },
                         onToggleMoving = { previewMoving = !previewMoving },
                         onSelectTab = { previewActiveTab = it }
                     )
                 }
 
+                // Preview switcher driven directly from the same shared bar builders used by the live app
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Preview",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    StudioPreviewBar.entries.forEach { mode ->
+                        FilterChip(
+                            selected = previewBar == mode,
+                            onClick = { previewBar = mode },
+                            label = { Text(mode.label, maxLines = 1) }
+                        )
+                    }
+                }
+
                 HorizontalDivider(
                     color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f),
-                    modifier = Modifier.padding(top = 6.dp)
+                    modifier = Modifier.padding(top = 4.dp)
                 )
 
                 // Independently scrollable controls beneath the pinned preview
@@ -302,7 +332,7 @@ fun LiquidGlassStudioDialog(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
 
                     Text(
-                        text = "Navigation bar layout",
+                        text = "Floating bar layout",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -366,6 +396,7 @@ private fun LiquidGlassStudioPreview(
     isDark: Boolean,
     isMoving: Boolean,
     activeTab: GalleryTab,
+    previewBar: StudioPreviewBar,
     onToggleDark: () -> Unit,
     onToggleMoving: () -> Unit,
     onSelectTab: (GalleryTab) -> Unit
@@ -542,19 +573,70 @@ private fun LiquidGlassStudioPreview(
             )
         }
 
-        // Live floating nav bar preview
+        // Live floating bar preview (reuses the exact same action specs as Material 3 and live Liquid Glass bars)
         if (quality != null) {
-            LiquidGlassBottomNavPill(
-                backdrop = previewBackdrop,
-                quality = quality,
-                config = config,
-                activeTab = activeTab,
-                onTabSelected = onSelectTab,
-                onTabReselected = {},
-                applyNavigationBarsPadding = false,
-                isLightBackdrop = !isDark,
-                modifier = Modifier.align(Alignment.BottomCenter)
-            )
+            when (previewBar) {
+                StudioPreviewBar.NAV -> {
+                    LiquidGlassBottomNavPill(
+                        backdrop = previewBackdrop,
+                        quality = quality,
+                        config = config,
+                        activeTab = activeTab,
+                        onTabSelected = onSelectTab,
+                        onTabReselected = {},
+                        applyNavigationBarsPadding = false,
+                        isLightBackdrop = !isDark,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+
+                StudioPreviewBar.SELECT -> {
+                    val sampleSelectionActions = remember {
+                        buildMediaSelectionActions(
+                            inTrash = false,
+                            inVault = false,
+                            allFavorited = false,
+                            onShare = {},
+                            onToggleFavorite = {},
+                            onCopy = {},
+                            onMove = {},
+                            onVaultToggle = {},
+                            onTrashOrDelete = {},
+                            onRestoreTrash = {}
+                        )
+                    }
+                    LiquidGlassActionBarPill(
+                        actions = sampleSelectionActions,
+                        backdrop = previewBackdrop,
+                        quality = quality,
+                        config = config,
+                        applyNavigationBarsPadding = false,
+                        isLightBackdrop = !isDark,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+
+                StudioPreviewBar.ALBUMS -> {
+                    val sampleAlbumActions = remember {
+                        buildAlbumSelectionActions(
+                            canRename = true,
+                            onRename = {},
+                            onCopy = {},
+                            onMove = {},
+                            onDelete = {}
+                        )
+                    }
+                    LiquidGlassActionBarPill(
+                        actions = sampleAlbumActions,
+                        backdrop = previewBackdrop,
+                        quality = quality,
+                        config = config,
+                        applyNavigationBarsPadding = false,
+                        isLightBackdrop = !isDark,
+                        modifier = Modifier.align(Alignment.BottomCenter)
+                    )
+                }
+            }
         } else {
             Surface(
                 color = if (isDark) Color(0xDD18181B) else Color(0xEEF8FAFC),
