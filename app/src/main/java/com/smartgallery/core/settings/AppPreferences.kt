@@ -80,7 +80,13 @@ data class AppSettingsState(
     val trueDarkAmoled: Boolean = false,
     val hideBarsOnScroll: Boolean = false,
     val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
-    val recentSearches: List<String> = emptyList()
+    val recentSearches: List<String> = emptyList(),
+    val activeAiModelId: String? = null,
+    val aiIndexingScheduleMode: String = "IDLE_CHARGING",
+    val aiVisionBackend: String = "DEFAULT_CPU",
+    val aiTextBackend: String = "DEFAULT_CPU",
+    val aiVisionOptProfile: String = "BASIC_OPT",
+    val aiTextOptProfile: String = "BASIC_OPT"
 )
 
 @Serializable
@@ -144,6 +150,12 @@ class AppPreferences(private val context: Context) {
         private val KEY_LG_NAV_BUTTON_SPACING = floatPreferencesKey("lg_nav_button_spacing_dp")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_search_queries")
         private val KEY_MOTION_PHOTO_BACKFILL_V1 = booleanPreferencesKey("motion_photo_backfill_v1")
+        private val KEY_ACTIVE_AI_MODEL_ID = stringPreferencesKey("active_ai_model_id")
+        private val KEY_AI_INDEX_SCHEDULE_MODE = stringPreferencesKey("ai_index_schedule_mode")
+        private val KEY_AI_VISION_BACKEND = stringPreferencesKey("ai_vision_backend")
+        private val KEY_AI_TEXT_BACKEND = stringPreferencesKey("ai_text_backend")
+        private val KEY_AI_VISION_OPT_PROFILE = stringPreferencesKey("ai_vision_opt_profile")
+        private val KEY_AI_TEXT_OPT_PROFILE = stringPreferencesKey("ai_text_opt_profile")
 
         private val json = Json {
             ignoreUnknownKeys = true
@@ -193,7 +205,13 @@ class AppPreferences(private val context: Context) {
                 navWidthPercent = prefs[KEY_LG_NAV_WIDTH_PERCENT] ?: defaults.navWidthPercent,
                 navButtonSpacingDp = prefs[KEY_LG_NAV_BUTTON_SPACING] ?: defaults.navButtonSpacingDp
             ).normalized(),
-            recentSearches = parsedRecent
+            recentSearches = parsedRecent,
+            activeAiModelId = prefs[KEY_ACTIVE_AI_MODEL_ID]?.takeIf { it.isNotBlank() },
+            aiIndexingScheduleMode = prefs[KEY_AI_INDEX_SCHEDULE_MODE] ?: "IDLE_CHARGING",
+            aiVisionBackend = prefs[KEY_AI_VISION_BACKEND] ?: "DEFAULT_CPU",
+            aiTextBackend = prefs[KEY_AI_TEXT_BACKEND] ?: "DEFAULT_CPU",
+            aiVisionOptProfile = prefs[KEY_AI_VISION_OPT_PROFILE] ?: "BASIC_OPT",
+            aiTextOptProfile = prefs[KEY_AI_TEXT_OPT_PROFILE] ?: "BASIC_OPT"
         )
     }
 
@@ -353,6 +371,43 @@ class AppPreferences(private val context: Context) {
     suspend fun setMotionPhotoBackfillV1Done() {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_MOTION_PHOTO_BACKFILL_V1] = true
+        }
+    }
+
+    suspend fun setActiveAiModelId(modelId: String?) {
+        context.appSettingsDataStore.edit { prefs ->
+            if (modelId.isNullOrBlank()) prefs.remove(KEY_ACTIVE_AI_MODEL_ID)
+            else prefs[KEY_ACTIVE_AI_MODEL_ID] = modelId
+        }
+    }
+
+    suspend fun setAiIndexingScheduleMode(mode: String) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AI_INDEX_SCHEDULE_MODE] = mode
+        }
+    }
+
+    suspend fun setAiVisionBackend(backend: String) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AI_VISION_BACKEND] = backend
+        }
+    }
+
+    suspend fun setAiTextBackend(backend: String) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AI_TEXT_BACKEND] = backend
+        }
+    }
+
+    suspend fun setAiVisionOptProfile(profile: String) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AI_VISION_OPT_PROFILE] = profile
+        }
+    }
+
+    suspend fun setAiTextOptProfile(profile: String) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AI_TEXT_OPT_PROFILE] = profile
         }
     }
 }

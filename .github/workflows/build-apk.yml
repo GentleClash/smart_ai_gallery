@@ -51,23 +51,39 @@ jobs:
             echo "has_keystore=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Optimized arm64-v8a Release APK
+      - name: Determine build variant and release channel
+        id: channel
+        run: |
+          REF_NAME="${{ github.ref_name }}"
+          if [[ "${{ github.ref }}" == refs/tags/v* ]] && [[ "$REF_NAME" =~ -(dev|alpha|beta|rc) ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=assembleDevRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/devRelease/app-devRelease.apk" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=smart-ai-gallery-dev-arm64-apk" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+            echo "gradle_task=assembleRelease" >> "$GITHUB_OUTPUT"
+            echo "apk_path=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_OUTPUT"
+            echo "artifact_name=smart-ai-gallery-arm64-apk" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build Optimized arm64-v8a APK
         env:
           KEYSTORE_FILE: smart-ai-gallery-release.jks
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: gradle assembleRelease --no-daemon --no-scan
+        run: gradle ${{ steps.channel.outputs.gradle_task }} --no-daemon --no-scan
 
       - name: Clean up decoded keystore
         if: always()
         run: rm -f "${{ github.workspace }}/smart-ai-gallery-release.jks"
 
-      - name: Upload arm64-v8a Release APK
+      - name: Upload arm64-v8a APK
         uses: actions/upload-artifact@v4
         with:
-          name: smart-ai-gallery-arm64-apk
-          path: app/build/outputs/apk/release/app-release.apk
+          name: ${{ steps.channel.outputs.artifact_name }}
+          path: ${{ steps.channel.outputs.apk_path }}
           retention-days: 30
 
       - name: Attach APK to GitHub Release (tags only)
@@ -75,12 +91,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          APK_PATH: ${{ steps.channel.outputs.apk_path }}
+          IS_PRERELEASE: ${{ steps.channel.outputs.is_prerelease }}
         run: |
           ASSET_NAME="smart-ai-gallery-${TAG}-arm64-v8a.apk"
-          cp app/build/outputs/apk/release/app-release.apk "$ASSET_NAME"
+          cp "$APK_PATH" "$ASSET_NAME"
+          PRERELEASE_FLAG=""
+          if [ "$IS_PRERELEASE" = "true" ]; then
+            PRERELEASE_FLAG="--prerelease"
+          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ASSET_NAME" --clobber
-            gh release edit "$TAG" --draft=false
+            gh release edit "$TAG" --draft=false $PRERELEASE_FLAG
           else
-            gh release create "$TAG" "$ASSET_NAME" --title "$TAG" --generate-notes
+            gh release create "$TAG" "$ASSET_NAME" --title "$TAG" $PRERELEASE_FLAG --generate-notes
           fi

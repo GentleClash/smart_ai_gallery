@@ -16,8 +16,9 @@ android {
         applicationId = "com.smartgallery"
         minSdk = 31
         targetSdk = 36
-        versionCode = 10
-        versionName = "0.2.6"
+        versionCode = 11
+        versionName = "0.3.0"
+        buildConfigField("boolean", "IS_DEV_BUILD", "false")
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -87,6 +88,13 @@ android {
                 "proguard-rules.pro"
             )
         }
+        create("devRelease") {
+            initWith(getByName("release"))
+            matchingFallbacks += listOf("release")
+            versionNameSuffix = "-dev"
+            buildConfigField("boolean", "IS_DEV_BUILD", "true")
+            signingConfig = activeReleaseSigning
+        }
     }
 
     compileOptions {
@@ -130,6 +138,9 @@ dependencies {
     implementation(libs.androidx.media3.exoplayer)
     implementation(libs.androidx.media3.ui)
     implementation(libs.androidx.exifinterface)
+
+    // On-Device AI Runtime (CPU + XNNPACK)
+    implementation(libs.onnxruntime.android)
 
     // Biometric Vault, DataStore & WorkManager
     implementation(libs.androidx.biometric)

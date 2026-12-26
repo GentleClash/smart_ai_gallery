@@ -424,4 +424,151 @@ interface GalleryDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertConstraint(constraint: ClusterConstraintEntity)
+
+    // =========================================================================
+    // AI Plugin Embeddings & OOM/Error Quarantine (keyset-paginated)
+    // =========================================================================
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM media_files
+        WHERE is_private = 0 AND is_trashed = 0 AND mime_type LIKE 'image/%'
+        """
+    )
+    suspend fun getPublicImageCount(): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM media_embeddings e
+        INNER JOIN media_files m ON m.file_hash = e.file_hash
+        WHERE e.model_id = :modelId AND m.is_private = 0 AND m.is_trashed = 0
+        """
+    )
+    suspend fun getEmbeddedCountForModel(modelId: String): Int
+
+    @Query("SELECT COUNT(*) FROM media_embeddings WHERE model_id = :modelId")
+    suspend fun getTotalEmbeddedRowsForModel(modelId: String): Int
+
+    @Query("SELECT COUNT(*) FROM media_indexing_failures WHERE model_id = :modelId")
+    suspend fun getFailureCountForModel(modelId: String): Int
+
+    @Query("SELECT * FROM media_indexing_failures WHERE model_id = :modelId ORDER BY failed_at DESC LIMIT 50")
+    suspend fun getFailuresForModel(modelId: String): List<com.smartgallery.data.local.entity.IndexingFailureEntity>
+
+    @Query("DELETE FROM media_indexing_failures WHERE model_id = :modelId")
+    suspend fun clearFailuresForModel(modelId: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertIndexingFailure(failure: com.smartgallery.data.local.entity.IndexingFailureEntity)
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.file_hash > :lastHash
+          AND NOT EXISTS (
+              SELECT 1 FROM media_embeddings e
+              WHERE e.file_hash = m.file_hash AND e.model_id = :modelId
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_indexing_failures f
+              WHERE f.file_hash = m.file_hash AND f.model_id = :modelId
+          )
+        ORDER BY m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedImagesAfter(
+        modelId: String,
+        lastHash: String,
+        limit: Int
+    ): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentPublicImages(limit: Int): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.exif_orientation IN (5, 6, 7, 8)
+        LIMIT 1
+        """
+    )
+    suspend fun findRotatedSampleImage(): MediaForIndexingRow?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertEmbeddingsBatch(embeddings: List<com.smartgallery.data.local.entity.MediaEmbeddingEntity>)
+
+    @Query("UPDATE media_files SET index_status = index_status | :bitmask WHERE file_hash IN (:fileHashes)")
+    suspend fun markIndexStatusBitBatch(fileHashes: List<String>, bitmask: Int)
+
+    @androidx.room.Transaction
+    suspend fun commitEmbeddingsBatch(
+        embeddings: List<com.smartgallery.data.local.entity.MediaEmbeddingEntity>,
+        bitmask: Int
+    ) {
+        if (embeddings.isEmpty()) return
+        upsertEmbeddingsBatch(embeddings)
+        markIndexStatusBitBatch(embeddings.map { it.fileHash }, bitmask)
+    }
+
+    @Query("SELECT * FROM media_embeddings WHERE file_hash = :fileHash AND model_id = :modelId LIMIT 1")
+    suspend fun getEmbedding(
+        fileHash: String,
+        modelId: String
+    ): com.smartgallery.data.local.entity.MediaEmbeddingEntity?
+
+    @Query(
+        """
+        SELECT e.file_hash AS file_hash, e.embedding_blob AS embedding_blob
+        FROM media_embeddings e
+        INNER JOIN media_files m ON m.file_hash = e.file_hash
+        WHERE e.model_id = :modelId AND m.is_private = 0 AND m.is_trashed = 0
+          AND e.file_hash > :lastHash
+        ORDER BY e.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getPublicEmbeddingsAfter(
+        modelId: String,
+        lastHash: String,
+        limit: Int
+    ): List<EmbeddingScanRow>
+
+    @Query("DELETE FROM media_embeddings WHERE model_id = :modelId")
+    suspend fun deleteEmbeddingsForModel(modelId: String): Int
+
+    @Query("SELECT * FROM media_files WHERE file_hash IN (:fileHashes) AND is_private = 0 AND is_trashed = 0")
+    suspend fun getPublicMediaByHashes(fileHashes: List<String>): List<MediaFileEntity>
+
+    @Query("SELECT COALESCE(SUM(LENGTH(embedding_blob)), 0) FROM media_embeddings")
+    suspend fun getTotalEmbeddingsBytes(): Long
 }
+
+data class MediaForIndexingRow(
+    @ColumnInfo(name = "file_hash") val fileHash: String,
+    @ColumnInfo(name = "file_path") val filePath: String,
+    @ColumnInfo(name = "mime_type") val mimeType: String,
+    @ColumnInfo(name = "exif_orientation") val exifOrientation: Int,
+    @ColumnInfo(name = "width") val width: Int,
+    @ColumnInfo(name = "height") val height: Int
+)
+
+data class EmbeddingScanRow(
+    @ColumnInfo(name = "file_hash") val fileHash: String,
+    @ColumnInfo(name = "embedding_blob") val embeddingBlob: ByteArray
+)

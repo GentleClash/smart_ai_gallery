@@ -42,7 +42,8 @@ enum class LibrarySection {
     TRASH,
     STORAGE,
     SETTINGS,
-    THEMES
+    THEMES,
+    MODELS
 }
 
 enum class ViewerSource {
@@ -85,7 +86,13 @@ data class GalleryUiState(
     val permissionPromptRequested: Boolean = false,
     val storageProfile: StorageProfileSummary = StorageProfileSummary(),
     val statusBannerMessage: String? = null,
-    val statusBannerUndo: BannerUndoAction? = null
+    val statusBannerUndo: BannerUndoAction? = null,
+    val activeAiModelId: String? = null,
+    val aiIndexingScheduleMode: String = "IDLE_CHARGING",
+    val aiVisionBackend: String = "DEFAULT_CPU",
+    val aiTextBackend: String = "DEFAULT_CPU",
+    val aiVisionOptProfile: String = "BASIC_OPT",
+    val aiTextOptProfile: String = "BASIC_OPT"
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -168,7 +175,13 @@ class GalleryViewModel(
                         trueDarkAmoled = prefs.trueDarkAmoled,
                         hideBarsOnScroll = prefs.hideBarsOnScroll,
                         liquidGlass = prefs.liquidGlass,
-                        recentSearches = prefs.recentSearches
+                        recentSearches = prefs.recentSearches,
+                        activeAiModelId = prefs.activeAiModelId,
+                        aiIndexingScheduleMode = prefs.aiIndexingScheduleMode,
+                        aiVisionBackend = prefs.aiVisionBackend,
+                        aiTextBackend = prefs.aiTextBackend,
+                        aiVisionOptProfile = prefs.aiVisionOptProfile,
+                        aiTextOptProfile = prefs.aiTextOptProfile
                     )
                 }
             }
@@ -255,6 +268,36 @@ class GalleryViewModel(
 
     fun resetLiquidGlassDefaults() {
         updateLiquidGlassConfig(LiquidGlassConfig(), persist = true)
+    }
+
+    fun setActiveAiModelId(modelId: String?) {
+        _uiState.update { it.copy(activeAiModelId = modelId) }
+        viewModelScope.launch { appPreferences.setActiveAiModelId(modelId) }
+    }
+
+    fun setAiIndexingScheduleMode(mode: String) {
+        _uiState.update { it.copy(aiIndexingScheduleMode = mode) }
+        viewModelScope.launch { appPreferences.setAiIndexingScheduleMode(mode) }
+    }
+
+    fun setAiVisionBackend(backend: String) {
+        _uiState.update { it.copy(aiVisionBackend = backend) }
+        viewModelScope.launch { appPreferences.setAiVisionBackend(backend) }
+    }
+
+    fun setAiTextBackend(backend: String) {
+        _uiState.update { it.copy(aiTextBackend = backend) }
+        viewModelScope.launch { appPreferences.setAiTextBackend(backend) }
+    }
+
+    fun setAiVisionOptProfile(profile: String) {
+        _uiState.update { it.copy(aiVisionOptProfile = profile) }
+        viewModelScope.launch { appPreferences.setAiVisionOptProfile(profile) }
+    }
+
+    fun setAiTextOptProfile(profile: String) {
+        _uiState.update { it.copy(aiTextOptProfile = profile) }
+        viewModelScope.launch { appPreferences.setAiTextOptProfile(profile) }
     }
 
     suspend fun exportSettingsJson(): String = appPreferences.exportSettingsJson()

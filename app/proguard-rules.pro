@@ -26,3 +26,7 @@
 -dontwarn androidx.media3.**
 -dontwarn androidx.work.**
 -dontwarn org.slf4j.**
+
+# ONNX Runtime JNI bridge
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

@@ -264,6 +264,80 @@ data class MediaTagEntity(
 )
 
 /**
+ * 6. Variant-tagged Embedding Vectors (normalized across any future AI model plugin without ALTER TABLE).
+ * Keyed by (file_hash, model_id) so S0 and S2 spaces never mix, and deleting or adding plugins
+ * never requires a Room schema migration.
+ */
+@Entity(
+    tableName = "media_embeddings",
+    primaryKeys = ["file_hash", "model_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = MediaFileEntity::class,
+            parentColumns = ["file_hash"],
+            childColumns = ["file_hash"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["model_id"]),
+        Index(value = ["file_hash"])
+    ]
+)
+data class MediaEmbeddingEntity(
+    @ColumnInfo(name = "file_hash")
+    val fileHash: String,
+
+    @ColumnInfo(name = "model_id")
+    val modelId: String,
+
+    @ColumnInfo(name = "dim")
+    val dim: Int,
+
+    @ColumnInfo(name = "embedding_blob", typeAffinity = ColumnInfo.BLOB)
+    val embeddingBlob: ByteArray,
+
+    @ColumnInfo(name = "indexed_at")
+    val indexedAt: Long
+)
+
+/**
+ * 7. Persistent per-model indexing failure / OOM quarantine table so crashing or corrupt images
+ * are skipped across restarts instead of looping infinitely.
+ */
+@Entity(
+    tableName = "media_indexing_failures",
+    primaryKeys = ["file_hash", "model_id"],
+    foreignKeys = [
+        ForeignKey(
+            entity = MediaFileEntity::class,
+            parentColumns = ["file_hash"],
+            childColumns = ["file_hash"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["model_id"])
+    ]
+)
+data class IndexingFailureEntity(
+    @ColumnInfo(name = "file_hash")
+    val fileHash: String,
+
+    @ColumnInfo(name = "model_id")
+    val modelId: String,
+
+    @ColumnInfo(name = "reason")
+    val reason: String,
+
+    @ColumnInfo(name = "failed_at")
+    val failedAt: Long,
+
+    @ColumnInfo(name = "attempts", defaultValue = "1")
+    val attempts: Int = 1
+)
+
+/**
  * Projection for Folder Grid View (FR-1.1).
  */
 data class FolderSummary(

@@ -11,7 +11,7 @@ enum class StorageBucketId {
     TEMP_CACHE,
     TRASH,
     VAULT,
-    // Extensible: future on-demand clearable AI/smart-search embeddings bucket can be added here
+    AI_MODELS,
     OTHER
 }
 
@@ -57,11 +57,13 @@ class StorageProfiler(
             val trashDir = trashManager.getOrCreateTrashDirectory()
             val mediaBase = context.externalMediaDirs.firstOrNull() ?: context.filesDir
             val vaultDir = File(mediaBase, "vault/.nomedia")
+            val aiPluginsDir = File(context.filesDir, "ai_plugins")
             val dbDir = context.getDatabasePath("smart_ai_gallery.db").parentFile
 
             val (motionBytes, motionCount) = measureDirectory(motionCacheDir)
             val (tempBytes, tempCount) = measureOtherCache(excluded = setOf("motion_photos"))
             val (trashBytes, trashCount) = measureDirectory(trashDir, excludeNames = setOf(".nomedia"))
+            val (aiBytes, aiCount) = measureDirectory(aiPluginsDir)
 
             // Only measure & expose Vault size/count while unlocked
             val (vaultBytes, vaultCount) = if (isVaultUnlocked) {
@@ -74,6 +76,7 @@ class StorageProfiler(
             val (dbBytes, _) = if (dbDir != null) measureDirectory(dbDir) else 0L to 0
             val sharedPrefsDir = File(context.dataDir, "shared_prefs")
             val excludedFromFiles = buildSet {
+                add("ai_plugins")
                 if (mediaBase == context.filesDir) {
                     add("vault")
                     add("trash")
@@ -105,6 +108,15 @@ class StorageProfiler(
                     action = StorageBucketAction.CLEAR_CACHE
                 ),
                 StorageBucket(
+                    id = StorageBucketId.AI_MODELS,
+                    title = "AI models & plugins",
+                    subtitle = "Downloaded offline models (manage or uninstall in Settings → AI models)",
+                    bytes = aiBytes,
+                    itemCount = aiCount.takeIf { it > 0 },
+                    colorArgb = 0xFF38BDF8,
+                    action = StorageBucketAction.INFO_ONLY
+                ),
+                StorageBucket(
                     id = StorageBucketId.TRASH,
                     title = "Trash",
                     subtitle = "Deleted photos and videos kept for 30 days",
@@ -130,7 +142,7 @@ class StorageProfiler(
                 StorageBucket(
                     id = StorageBucketId.OTHER,
                     title = "Other",
-                    subtitle = "Library index, app settings, and background data",
+                    subtitle = "Library index, embeddings, app settings, and background data",
                     bytes = otherBytes,
                     itemCount = null,
                     colorArgb = 0xFF94A3B8,

@@ -26,9 +26,31 @@ class SmartGalleryApplication : Application(), SingletonImageLoader.Factory {
     @Volatile
     private var thumbnailsPaused: Boolean = false
 
+    val modelPluginManager: com.smartgallery.core.ai.ModelPluginManager by lazy {
+        com.smartgallery.core.ai.ModelPluginManager(this)
+    }
+
+    val mobileClipRuntime: com.smartgallery.core.ai.MobileClipRuntime by lazy {
+        com.smartgallery.core.ai.MobileClipRuntime(modelPluginManager)
+    }
+
+    val inferenceCrashGuard: com.smartgallery.core.ai.InferenceCrashGuard by lazy {
+        com.smartgallery.core.ai.InferenceCrashGuard(this)
+    }
+
     override fun onCreate() {
         super.onCreate()
         TrashPurgeWorker.schedulePeriodicPurge(this)
+        // Startup cleanup happens automatically in ModelPluginManager init if accessed
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        ) {
+            mobileClipRuntime.unloadTextSession()
+        }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader {

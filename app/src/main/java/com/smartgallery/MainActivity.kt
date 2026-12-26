@@ -361,8 +361,11 @@ fun SmartGalleryApp(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
-                    if (!activity.isChangingConfigurations && uiState.autoLockVaultOnMinimize) {
-                        viewModel.lockVault()
+                    if (!activity.isChangingConfigurations) {
+                        (context.applicationContext as? SmartGalleryApplication)?.mobileClipRuntime?.unloadTextSession()
+                        if (uiState.autoLockVaultOnMinimize) {
+                            viewModel.lockVault()
+                        }
                     }
                 }
                 Lifecycle.Event.ON_RESUME -> {
@@ -463,6 +466,7 @@ fun SmartGalleryApp(
 
     val inLibrarySubScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection != LibrarySection.HOME
     val inThemesScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.THEMES
+    val inModelsScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.MODELS
     val inFolderDetail = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder != null
     val inTrash = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH
     val inVault = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT
@@ -476,7 +480,8 @@ fun SmartGalleryApp(
     var wasInSearch by remember { mutableStateOf(false) }
     LaunchedEffect(inSearch) {
         if (wasInSearch && !inSearch) {
-            // Force a single LayerBackdrop re-record on search exit so glass refraction never drops on static tabs
+            // Release lazy text encoder right after closing Search and refresh glass backdrop
+            (context.applicationContext as? SmartGalleryApplication)?.mobileClipRuntime?.unloadTextSession()
             backdropRefreshTick++
         }
         wasInSearch = inSearch
@@ -635,6 +640,7 @@ fun SmartGalleryApp(
         inVault -> "Private Vault"
         inTrash -> "Trash"
         inThemesScreen -> "Themes & customizations"
+        inModelsScreen -> if (BuildConfig.IS_DEV_BUILD) "AI models (DEV)" else "AI models"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.STORAGE -> "Storage & cache"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.SETTINGS -> "Settings"
         uiState.activeTab == GalleryTab.TIMELINE -> "Photos"
@@ -771,7 +777,7 @@ fun SmartGalleryApp(
         !(inThemesScreen && showLiquidGlassStudio)
     ) {
         BackHandler {
-            val target = if (inThemesScreen) LibrarySection.SETTINGS else LibrarySection.HOME
+            val target = if (inThemesScreen || inModelsScreen) LibrarySection.SETTINGS else LibrarySection.HOME
             viewModel.openLibrarySection(target)
         }
     }
@@ -912,7 +918,7 @@ fun SmartGalleryApp(
                                     IconButton(onClick = { viewModel.selectFolder(null) }) {
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                                     }
-                                } else if (inThemesScreen) {
+                                } else if (inThemesScreen || inModelsScreen) {
                                     IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.SETTINGS) }) {
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                                     }
@@ -1243,7 +1249,7 @@ fun SmartGalleryApp(
                                 val depth = { section: LibrarySection ->
                                     when (section) {
                                         LibrarySection.HOME -> 0
-                                        LibrarySection.THEMES -> 2
+                                        LibrarySection.THEMES, LibrarySection.MODELS -> 2
                                         else -> 1
                                     }
                                 }
@@ -1338,10 +1344,14 @@ fun SmartGalleryApp(
                                         val ym = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
                                         exportSettingsLauncher.launch("smart-ai-gallery-settings-$ym.json")
                                     }
+                                    val aiModelsSummary = com.smartgallery.core.ai.AiPluginRegistry
+                                        .findVariant(uiState.activeAiModelId)?.variantLabel
+                                        ?: "Not installed • Optional offline models"
                                     SettingsContent(
                                         autoLockVaultOnMinimize = uiState.autoLockVaultOnMinimize,
                                         defaultGridColumns = uiState.gridColumns,
                                         themesSummary = "$themeLabel • $glassSummary",
+                                        aiModelsSummary = aiModelsSummary,
                                         hasAllFiles = hasAllFiles,
                                         hasManageMedia = hasManageMedia,
                                         searchActive = settingsSearchActive,
@@ -1353,6 +1363,11 @@ fun SmartGalleryApp(
                                             settingsSearchActive = false
                                             settingsSearchQuery = ""
                                             viewModel.openLibrarySection(LibrarySection.THEMES)
+                                        },
+                                        onOpenModels = {
+                                            settingsSearchActive = false
+                                            settingsSearchQuery = ""
+                                            viewModel.openLibrarySection(LibrarySection.MODELS)
                                         },
                                         onOpenLiquidGlassStudio = {
                                             if (uiState.liquidGlass.enabled) {
@@ -1388,6 +1403,23 @@ fun SmartGalleryApp(
                                         onHideBarsOnScrollChanged = { viewModel.setHideBarsOnScroll(it) },
                                         onLiquidGlassChanged = { cfg, persist -> viewModel.updateLiquidGlassConfig(cfg, persist) },
                                         onOpenStudio = { showLiquidGlassStudio = true }
+                                    )
+                                }
+
+                                LibrarySection.MODELS -> {
+                                    com.smartgallery.ui.ai.AiModelsScreen(
+                                        activeModelId = uiState.activeAiModelId,
+                                        visionBackendName = uiState.aiVisionBackend,
+                                        textBackendName = uiState.aiTextBackend,
+                                        visionOptProfileName = uiState.aiVisionOptProfile,
+                                        textOptProfileName = uiState.aiTextOptProfile,
+                                        onSetActiveModel = { viewModel.setActiveAiModelId(it) },
+                                        onSetScheduleMode = { viewModel.setAiIndexingScheduleMode(it) },
+                                        onSetVisionBackend = { viewModel.setAiVisionBackend(it.name) },
+                                        onSetTextBackend = { viewModel.setAiTextBackend(it.name) },
+                                        onSetVisionOptProfile = { viewModel.setAiVisionOptProfile(it.name) },
+                                        onSetTextOptProfile = { viewModel.setAiTextOptProfile(it.name) },
+                                        onStatusMessage = { viewModel.showStatusMessage(it) }
                                     )
                                 }
                             }
@@ -1534,6 +1566,34 @@ fun SmartGalleryApp(
         var lastSearchShowRecents by remember { mutableStateOf(false) }
         var lastSearchFolders by remember { mutableStateOf<List<FolderSummary>>(emptyList()) }
         var lastSearchMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
+        var semanticHits by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
+        LaunchedEffect(inSearch, uiState.activeTab, uiState.searchQuery, uiState.activeAiModelId, uiState.aiTextBackend, uiState.aiTextOptProfile) {
+            val q = uiState.searchQuery.trim()
+            val variant = com.smartgallery.core.ai.AiPluginRegistry.findVariant(uiState.activeAiModelId)
+            val app = context.applicationContext as? SmartGalleryApplication
+            if (!inSearch || uiState.activeTab != GalleryTab.TIMELINE || q.length < 2 || variant == null || app == null ||
+                !app.modelPluginManager.isVariantInstalledQuick(variant)
+            ) {
+                semanticHits = emptyList()
+                return@LaunchedEffect
+            }
+            delay(450L)
+            val backend = com.smartgallery.core.ai.OrtBackend.entries.firstOrNull { it.name == uiState.aiTextBackend }
+                ?: com.smartgallery.core.ai.OrtBackend.DEFAULT_CPU
+            val opt = com.smartgallery.core.ai.OrtOptProfile.entries.firstOrNull { it.name == uiState.aiTextOptProfile }
+                ?: com.smartgallery.core.ai.OrtOptProfile.BASIC_OPT
+            val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
+            val hits = runCatching {
+                val runner = com.smartgallery.core.ai.DevVerificationRunner(
+                    context = context,
+                    pluginManager = app.modelPluginManager,
+                    runtime = app.mobileClipRuntime,
+                    dao = dao
+                )
+                runner.semanticSearch(variant, q, backend, opt, topK = 24, minScore = 0.20f).map { it.media }
+            }.getOrDefault(emptyList())
+            semanticHits = hits
+        }
         if (inSearch) {
             val q = uiState.searchQuery.trim()
             val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
@@ -1555,6 +1615,7 @@ fun SmartGalleryApp(
                 inFolderDetail,
                 q,
                 timelineSearchResults,
+                semanticHits,
                 activeFolderMedia,
                 favoriteMedia
             ) {
@@ -1568,7 +1629,21 @@ fun SmartGalleryApp(
                         File(it.filePath).name.contains(q, ignoreCase = true) ||
                             it.folderName.contains(q, ignoreCase = true)
                     }
-                    else -> timelineSearchResults
+                    else -> {
+                        if (semanticHits.isEmpty()) {
+                            timelineSearchResults
+                        } else {
+                            val seen = HashSet<String>(timelineSearchResults.size + semanticHits.size)
+                            buildList {
+                                for (m in timelineSearchResults) {
+                                    if (seen.add(m.fileHash)) add(m)
+                                }
+                                for (m in semanticHits) {
+                                    if (seen.add(m.fileHash)) add(m)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2892,6 +2967,7 @@ private fun SettingsContent(
     autoLockVaultOnMinimize: Boolean,
     defaultGridColumns: Int,
     themesSummary: String,
+    aiModelsSummary: String,
     hasAllFiles: Boolean,
     hasManageMedia: Boolean,
     searchActive: Boolean,
@@ -2900,6 +2976,7 @@ private fun SettingsContent(
     onAutoLockChanged: (Boolean) -> Unit,
     onDefaultColumnsChanged: (Int) -> Unit,
     onOpenThemes: () -> Unit,
+    onOpenModels: () -> Unit,
     onOpenLiquidGlassStudio: () -> Unit,
     onRequestAllFiles: () -> Unit,
     onRequestManageMedia: () -> Unit,
@@ -2911,12 +2988,21 @@ private fun SettingsContent(
         val allEntries = remember(
             autoLockVaultOnMinimize,
             themesSummary,
+            aiModelsSummary,
             liquidGlassEnabled,
             hasAllFiles,
             hasManageMedia,
             defaultGridColumns
         ) {
             listOf(
+                SearchableSettingItem(
+                    title = if (BuildConfig.IS_DEV_BUILD) "AI models & plugins (DEV)" else "AI models & plugins",
+                    subtitle = aiModelsSummary,
+                    section = "AI & smart search",
+                    icon = Icons.Default.AutoAwesome,
+                    keywords = "ai model clip mobileclip plugin download benchmark xnnpack smart search",
+                    onClick = onOpenModels
+                ),
                 SearchableSettingItem(
                     title = "Auto-lock Vault on minimize",
                     subtitle = "Locks Private Vault immediately when leaving the app",
@@ -3134,6 +3220,19 @@ private fun SettingsContent(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        Text(
+            text = "AI & smart search",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        LibraryRowCard(
+            icon = Icons.Default.AutoAwesome,
+            title = if (BuildConfig.IS_DEV_BUILD) "AI models & plugins (DEV)" else "AI models & plugins",
+            subtitle = aiModelsSummary,
+            onClick = onOpenModels
+        )
+
         Text(
             text = "Security",
             style = MaterialTheme.typography.labelMedium,
