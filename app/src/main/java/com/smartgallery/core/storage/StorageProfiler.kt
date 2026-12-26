@@ -10,6 +10,7 @@ enum class StorageBucketId {
     MOTION_CLIPS,
     TEMP_CACHE,
     TRASH,
+    VAULT,
     // Extensible: future on-demand clearable AI/smart-search embeddings bucket can be added here
     OTHER
 }
@@ -17,6 +18,7 @@ enum class StorageBucketId {
 enum class StorageBucketAction {
     CLEAR_CACHE,
     EMPTY_TRASH,
+    UNLOCK_VAULT,
     INFO_ONLY
 }
 
@@ -27,7 +29,8 @@ data class StorageBucket(
     val bytes: Long,
     val itemCount: Int?,
     val colorArgb: Long,
-    val action: StorageBucketAction
+    val action: StorageBucketAction,
+    val isLocked: Boolean = false
 )
 
 data class StorageProfileSummary(
@@ -38,13 +41,13 @@ data class StorageProfileSummary(
 )
 
 /**
- * User-friendly storage profiler with one-tap cleanup for temporary files and trash.
- * Non-clearable internal data (library index, app settings, and hidden Vault items) is
- * grouped cleanly under a single [StorageBucketId.OTHER] category.
+ * User-friendly storage overview with one-tap cache cleanup, Trash emptying, and
+ * privacy-safe Private Vault reporting (shows locked state until unlocked).
  */
 class StorageProfiler(
     private val context: Context,
-    private val trashManager: TrashManager
+    private val trashManager: TrashManager,
+    private val clearImageCachesCallback: (() -> Unit)? = null
 ) {
 
     @Suppress("DEPRECATION")
@@ -60,20 +63,27 @@ class StorageProfiler(
             val (tempBytes, tempCount) = measureOtherCache(excluded = setOf("motion_photos"))
             val (trashBytes, trashCount) = measureDirectory(trashDir, excludeNames = setOf(".nomedia"))
 
-            // Group all non-clearable data into a single "Other" bucket (never leaks hidden Vault count)
-            val (vaultBytes, _) = measureDirectory(vaultDir, excludeNames = setOf(".nomedia"))
+            // Only measure & expose Vault size/count while unlocked
+            val (vaultBytes, vaultCount) = if (isVaultUnlocked) {
+                measureDirectory(vaultDir, excludeNames = setOf(".nomedia"))
+            } else {
+                0L to 0
+            }
+
+            // Internal app database, index, and settings
             val (dbBytes, _) = if (dbDir != null) measureDirectory(dbDir) else 0L to 0
             val sharedPrefsDir = File(context.dataDir, "shared_prefs")
             val excludedFromFiles = buildSet {
                 if (mediaBase == context.filesDir) {
                     add("vault")
                     add("trash")
+                    add(".trash")
                 }
             }
             val (filesBytes, _) = measureDirectory(context.filesDir, excludeDirNames = excludedFromFiles)
             val (noBackupBytes, _) = measureDirectory(context.noBackupFilesDir)
             val (prefsBytes, _) = measureDirectory(sharedPrefsDir)
-            val otherBytes = vaultBytes + dbBytes + filesBytes + noBackupBytes + prefsBytes
+            val otherBytes = dbBytes + filesBytes + noBackupBytes + prefsBytes
 
             val buckets = listOf(
                 StorageBucket(
@@ -87,8 +97,8 @@ class StorageProfiler(
                 ),
                 StorageBucket(
                     id = StorageBucketId.TEMP_CACHE,
-                    title = "Temporary files",
-                    subtitle = "Short-term files created during browsing. Safe to clear.",
+                    title = "Image & app cache",
+                    subtitle = "Cached thumbnails and temp files. Android manages shader cache separately.",
                     bytes = tempBytes,
                     itemCount = tempCount,
                     colorArgb = 0xFFFBBF24,
@@ -104,13 +114,23 @@ class StorageProfiler(
                     action = StorageBucketAction.EMPTY_TRASH
                 ),
                 StorageBucket(
+                    id = StorageBucketId.VAULT,
+                    title = "Private Vault",
+                    subtitle = if (isVaultUnlocked) {
+                        "Hidden photos and videos stored in Private Vault"
+                    } else {
+                        "Unlock Private Vault to view storage details"
+                    },
+                    bytes = vaultBytes,
+                    itemCount = if (isVaultUnlocked) vaultCount else null,
+                    colorArgb = 0xFF818CF8,
+                    action = if (isVaultUnlocked) StorageBucketAction.INFO_ONLY else StorageBucketAction.UNLOCK_VAULT,
+                    isLocked = !isVaultUnlocked
+                ),
+                StorageBucket(
                     id = StorageBucketId.OTHER,
                     title = "Other",
-                    subtitle = if (isVaultUnlocked) {
-                        "App data, library index, and Private Vault items"
-                    } else {
-                        "App data, library index, and hidden items"
-                    },
+                    subtitle = "Library index, app settings, and background data",
                     bytes = otherBytes,
                     itemCount = null,
                     colorArgb = 0xFF94A3B8,
@@ -138,6 +158,8 @@ class StorageProfiler(
             }
             StorageBucketId.TEMP_CACHE -> {
                 val (bytes, _) = measureOtherCache(setOf("motion_photos"))
+                // Properly clear Coil's memory & disk cache before removing remaining temp files
+                runCatching { clearImageCachesCallback?.invoke() }
                 deleteOtherCache(setOf("motion_photos"))
                 bytes
             }

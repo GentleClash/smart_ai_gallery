@@ -50,11 +50,11 @@ private val GalleryTrueDarkColorScheme = darkColorScheme(
     onTertiary = Color(0xFF2D0A14),
     background = Color(0xFF000000),
     onBackground = Color(0xFFF4F4F5),
-    surface = Color(0xFF0A0A0C),
+    surface = Color(0xFF141417),
     onSurface = Color(0xFFF4F4F5),
-    surfaceVariant = Color(0xFF141417),
-    onSurfaceVariant = Color(0xFFA1A1AA),
-    outline = Color(0xFF2A2A2E)
+    surfaceVariant = Color(0xFF202024),
+    onSurfaceVariant = Color(0xFFB4B4BD),
+    outline = Color(0xFF34343B)
 )
 
 private val GalleryLightColorScheme = lightColorScheme(

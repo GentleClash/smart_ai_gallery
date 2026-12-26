@@ -55,6 +55,8 @@ class TrashManager(
             var affected = 0
             var permissionDenied = false
 
+            val pendingScanPaths = ArrayList<String>()
+
             for (hash in fileHashes) {
                 val media = dao.getMediaByHash(hash) ?: continue
                 if (media.isTrashed == 1) continue
@@ -97,13 +99,7 @@ class TrashManager(
                             }
                         }
                         if (!mediaStoreRemoved) {
-                            // Ensure Android MediaScanner drops the old public path promptly
-                            MediaScannerConnection.scanFile(
-                                context,
-                                arrayOf(srcFile.absolutePath),
-                                null,
-                                null
-                            )
+                            pendingScanPaths.add(srcFile.absolutePath)
                         }
                     }
 
@@ -121,6 +117,15 @@ class TrashManager(
                 affected++
             }
 
+            if (pendingScanPaths.isNotEmpty()) {
+                MediaScannerConnection.scanFile(
+                    context,
+                    pendingScanPaths.toTypedArray(),
+                    null,
+                    null
+                )
+            }
+
             when {
                 affected > 0 -> TrashOperationResult.Success(affected)
                 permissionDenied -> TrashOperationResult.PermissionRequired
@@ -132,6 +137,8 @@ class TrashManager(
         withContext(Dispatchers.IO) {
             var affected = 0
             var permissionDenied = false
+            val restoredScanPaths = ArrayList<String>()
+            val restoredMimeTypes = ArrayList<String>()
 
             for (hash in fileHashes) {
                 val media = dao.getMediaByHash(hash) ?: continue
@@ -165,12 +172,8 @@ class TrashManager(
                         continue
                     }
 
-                    MediaScannerConnection.scanFile(
-                        context,
-                        arrayOf(targetFile.absolutePath),
-                        arrayOf(media.mimeType),
-                        null
-                    )
+                    restoredScanPaths.add(targetFile.absolutePath)
+                    restoredMimeTypes.add(media.mimeType)
                 }
 
                 val restoredFolder = if (media.isPrivate == 1) {
@@ -185,6 +188,15 @@ class TrashManager(
                     restoredFolderName = restoredFolder
                 )
                 affected++
+            }
+
+            if (restoredScanPaths.isNotEmpty()) {
+                MediaScannerConnection.scanFile(
+                    context,
+                    restoredScanPaths.toTypedArray(),
+                    restoredMimeTypes.toTypedArray(),
+                    null
+                )
             }
 
             when {
@@ -206,6 +218,43 @@ class TrashManager(
             0
         }
     }
+
+    /**
+     * Empties tracked Trash items AND removes any orphaned files left in `.trash/.nomedia`
+     * (e.g., if database rows were reset separately from external media storage).
+     */
+    suspend fun emptyTrash(fileHashes: List<String>): TrashOperationResult =
+        withContext(Dispatchers.IO) {
+            var deletedCount = 0
+            var permissionDenied = false
+
+            if (fileHashes.isNotEmpty()) {
+                when (val res = deletePermanently(fileHashes)) {
+                    is TrashOperationResult.Success -> deletedCount += res.affectedCount
+                    is TrashOperationResult.PermissionRequired -> permissionDenied = true
+                    is TrashOperationResult.Failed -> Unit
+                }
+            }
+
+            val trashDir = getOrCreateTrashDirectory()
+            var removedOrphans = 0
+            trashDir.listFiles()?.forEach { child ->
+                if (child.name == ".nomedia") return@forEach
+                val deleted = runCatching { child.deleteRecursively() }.getOrDefault(false)
+                if (deleted) {
+                    removedOrphans++
+                } else {
+                    permissionDenied = true
+                }
+            }
+
+            val total = deletedCount + removedOrphans
+            when {
+                total > 0 -> TrashOperationResult.Success(total)
+                permissionDenied -> TrashOperationResult.PermissionRequired
+                else -> TrashOperationResult.Success(0)
+            }
+        }
 
     suspend fun deletePermanently(fileHashes: List<String>): TrashOperationResult =
         withContext(Dispatchers.IO) {

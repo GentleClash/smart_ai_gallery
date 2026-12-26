@@ -112,6 +112,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -135,6 +136,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -145,17 +148,28 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -170,6 +184,8 @@ import com.smartgallery.core.security.VaultAuthManager
 import com.smartgallery.core.settings.AppPreferences
 import com.smartgallery.core.settings.AppThemeMode
 import com.smartgallery.core.settings.LiquidGlassConfig
+import com.smartgallery.core.settings.UiChromeElement
+import com.smartgallery.core.settings.UiSurfaceConfig
 import com.smartgallery.core.storage.StorageBucket
 import com.smartgallery.core.storage.StorageBucketAction
 import com.smartgallery.core.storage.StorageProfileSummary
@@ -186,7 +202,6 @@ import com.smartgallery.ui.ViewerSource
 import com.smartgallery.ui.components.LiquidGlassAlbumActionPill
 import com.smartgallery.ui.components.LiquidGlassBottomNavPill
 import com.smartgallery.ui.components.LiquidGlassContainer
-import com.smartgallery.ui.components.LiquidGlassOverflowMenu
 import com.smartgallery.ui.components.LiquidGlassSelectionActionPill
 import com.smartgallery.ui.components.LiquidGlassStudioDialog
 import com.smartgallery.ui.components.LiquidGlassTopBarPill
@@ -197,6 +212,9 @@ import com.smartgallery.ui.theme.SmartAIGalleryTheme
 import com.smartgallery.ui.viewer.DeepZoomMediaViewer
 import com.smartgallery.ui.viewer.ExternalMediaViewerScreen
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : FragmentActivity() {
 
@@ -209,7 +227,12 @@ class MainActivity : FragmentActivity() {
         val appPreferences = AppPreferences(applicationContext)
         val repository = GalleryRepository(applicationContext, database, database.galleryDao(), trashManager, appPreferences)
         val vaultAuthManager = VaultAuthManager(applicationContext)
-        val storageProfiler = StorageProfiler(applicationContext, trashManager)
+        val app = application as? SmartGalleryApplication
+        val storageProfiler = StorageProfiler(
+            context = applicationContext,
+            trashManager = trashManager,
+            clearImageCachesCallback = { app?.clearImageCaches() }
+        )
         val launchMode = SystemIntentHandler.parseInboundIntent(intent)
 
         setContent {
@@ -249,6 +272,7 @@ fun SmartGalleryApp(
     val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val timelineMedia by viewModel.timelineMedia.collectAsStateWithLifecycle()
+    val timelineSearchResults by viewModel.timelineSearchResults.collectAsStateWithLifecycle()
     val folders by viewModel.folders.collectAsStateWithLifecycle()
     val activeFolderMedia by viewModel.activeFolderMedia.collectAsStateWithLifecycle()
     val favoriteMedia by viewModel.favoriteMedia.collectAsStateWithLifecycle()
@@ -274,11 +298,15 @@ fun SmartGalleryApp(
     var confirmBatchMoveToVault by remember { mutableStateOf(false) }
     var confirmBatchDeleteTrash by remember { mutableStateOf(false) }
     var confirmDeselectAll by remember { mutableStateOf(false) }
+    var showAlbumCopySheet by remember { mutableStateOf(false) }
+    var albumCopyFolderInput by remember { mutableStateOf("") }
     var showAlbumMoveSheet by remember { mutableStateOf(false) }
     var albumMoveFolderInput by remember { mutableStateOf("") }
     var showAlbumRenameDialog by remember { mutableStateOf(false) }
     var albumRenameInput by remember { mutableStateOf("") }
     var confirmAlbumTrash by remember { mutableStateOf(false) }
+    var settingsSearchActive by remember { mutableStateOf(false) }
+    var settingsSearchQuery by remember { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
 
     val exportSettingsLauncher = rememberLauncherForActivityResult(
@@ -431,12 +459,20 @@ fun SmartGalleryApp(
     val inFolderDetail = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder != null
     val inTrash = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH
     val inVault = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT
+    val inSettings = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.SETTINGS
     val selectionMode = uiState.selectedHashes.isNotEmpty()
     val albumSelectionMode = uiState.activeTab == GalleryTab.FOLDERS &&
         uiState.selectedFolder == null &&
         uiState.selectedFolders.isNotEmpty()
     val anySelectionMode = selectionMode || albumSelectionMode
-    val inSearch = uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive
+    val inSearch = uiState.isSearchActive && uiState.activeTab != GalleryTab.LIBRARY
+
+    LaunchedEffect(uiState.activeTab, uiState.librarySection) {
+        if (!inSettings && settingsSearchActive) {
+            settingsSearchActive = false
+            settingsSearchQuery = ""
+        }
+    }
 
     var showLiquidGlassStudio by remember { mutableStateOf(false) }
     var barsHiddenByScroll by remember { mutableStateOf(false) }
@@ -452,6 +488,7 @@ fun SmartGalleryApp(
         !confirmBatchMoveToTrash &&
         !confirmBatchMoveToVault &&
         !confirmDeselectAll &&
+        !showAlbumCopySheet &&
         !showAlbumMoveSheet &&
         !showAlbumRenameDialog &&
         !confirmAlbumTrash
@@ -524,6 +561,12 @@ fun SmartGalleryApp(
         BackHandler { viewModel.clearSelection() }
     } else if (albumSelectionMode && uiState.activeViewerMedia == null) {
         BackHandler { viewModel.clearFolderSelection() }
+    } else if (inSettings && settingsSearchActive && uiState.activeViewerMedia == null) {
+        BackHandler {
+            keyboardController?.hide()
+            settingsSearchActive = false
+            settingsSearchQuery = ""
+        }
     } else if (
         inSearch &&
         uiState.activeViewerMedia == null &&
@@ -531,7 +574,11 @@ fun SmartGalleryApp(
         !showBatchMoveSheet &&
         !confirmBatchMoveToTrash &&
         !confirmBatchMoveToVault &&
-        !confirmDeselectAll
+        !confirmDeselectAll &&
+        !showAlbumCopySheet &&
+        !showAlbumMoveSheet &&
+        !showAlbumRenameDialog &&
+        !confirmAlbumTrash
     ) {
         BackHandler {
             keyboardController?.hide()
@@ -554,7 +601,7 @@ fun SmartGalleryApp(
 
     val effectiveGlassQuality = resolveEffectiveGlassQuality(
         context = context,
-        enabled = uiState.liquidGlass.enabled,
+        enabled = UiSurfaceConfig.usesLiquidGlass(UiChromeElement.TOP_BAR, uiState.liquidGlass.enabled),
         requested = uiState.liquidGlass.quality
     )
     val glassActive = effectiveGlassQuality != null &&
@@ -563,8 +610,8 @@ fun SmartGalleryApp(
     val backdrop = rememberLayerBackdrop()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val showRecentChips = inSearch && uiState.recentSearches.isNotEmpty()
-    val glassContentTop = statusBarTop + 72.dp + if (showRecentChips) 42.dp else 0.dp
+    val showRecentChips = inSearch && uiState.activeTab == GalleryTab.TIMELINE && uiState.recentSearches.isNotEmpty()
+    val glassContentTop = statusBarTop + 72.dp
     val glassContentBottom = navBarBottom + uiState.liquidGlass.navHeightDp.dp + uiState.liquidGlass.navBottomMarginDp.dp + 18.dp
     val topBarHidePx = with(density) { (statusBarTop + 96.dp).toPx() }
     val bottomBarHidePx = with(density) { (navBarBottom + uiState.liquidGlass.navHeightDp.dp + uiState.liquidGlass.navBottomMarginDp.dp + 28.dp).toPx() }
@@ -673,41 +720,35 @@ fun SmartGalleryApp(
                             containerColor = MaterialTheme.colorScheme.surface
                         )
                     )
-                } else if (inSearch) {
+                } else if (inSettings && settingsSearchActive) {
                     TopAppBar(
                         title = {
                             OutlinedTextField(
-                                value = uiState.searchQuery,
-                                onValueChange = { viewModel.updateSearchQuery(it) },
-                                placeholder = { Text("Search photos or albums") },
+                                value = settingsSearchQuery,
+                                onValueChange = { settingsSearchQuery = it },
+                                placeholder = { Text("Search settings") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(24.dp),
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                keyboardActions = KeyboardActions(
-                                    onSearch = {
-                                        viewModel.recordRecentSearch(uiState.searchQuery)
-                                        keyboardController?.hide()
-                                    }
-                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(end = 8.dp)
-                                    .testTag("timeline_search_input")
+                                    .testTag("settings_search_input")
                             )
                         },
                         navigationIcon = {
                             IconButton(
                                 onClick = {
                                     keyboardController?.hide()
-                                    viewModel.setSearchActive(false)
+                                    settingsSearchActive = false
+                                    settingsSearchQuery = ""
                                 }
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
                             }
                         },
                         actions = {
-                            if (uiState.searchQuery.isNotEmpty()) {
-                                IconButton(onClick = { viewModel.updateSearchQuery("") }) {
+                            if (settingsSearchQuery.isNotEmpty()) {
+                                IconButton(onClick = { settingsSearchQuery = "" }) {
                                     Icon(Icons.Default.Close, contentDescription = "Clear")
                                 }
                             }
@@ -717,6 +758,9 @@ fun SmartGalleryApp(
                         )
                     )
                 } else {
+                    val showSearchOnTab = uiState.activeTab == GalleryTab.TIMELINE ||
+                        uiState.activeTab == GalleryTab.FOLDERS ||
+                        uiState.activeTab == GalleryTab.FAVORITES
                     AnimatedVisibility(
                         visible = !shouldHideBars,
                         enter = slideInVertically(tween(200)) { -it } + fadeIn(tween(180)),
@@ -724,7 +768,7 @@ fun SmartGalleryApp(
                     ) {
                         TopAppBar(
                             title = {
-                                if (uiState.activeTab == GalleryTab.TIMELINE) {
+                                if (showSearchOnTab) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -770,7 +814,11 @@ fun SmartGalleryApp(
                                 }
                             },
                             actions = {
-                                if (!inLibrarySubScreen) {
+                                if (inSettings) {
+                                    IconButton(onClick = { settingsSearchActive = true }) {
+                                        Icon(Icons.Default.Search, contentDescription = "Search settings")
+                                    }
+                                } else if (!inLibrarySubScreen) {
                                     Box {
                                         IconButton(onClick = { showTopMenu = true }) {
                                             Icon(Icons.Default.MoreVert, contentDescription = "Menu")
@@ -830,6 +878,10 @@ fun SmartGalleryApp(
                         onRename = {
                             albumRenameInput = uiState.selectedFolders.singleOrNull().orEmpty()
                             showAlbumRenameDialog = true
+                        },
+                        onCopy = {
+                            albumCopyFolderInput = ""
+                            showAlbumCopySheet = true
                         },
                         onMove = {
                             albumMoveFolderInput = ""
@@ -965,27 +1017,26 @@ fun SmartGalleryApp(
                 val effectiveTopPad = if (glassActive && launchMode !is LaunchIntentMode.PickerMode) glassContentTop else 0.dp
                 val effectiveBottomPad = if (glassActive) glassContentBottom else 12.dp
 
-                // Material 3 (non-glass) recent search chips strip right below TopAppBar
-                if (!glassActive && showRecentChips) {
-                    RecentSearchChipsStrip(
-                        recentSearches = uiState.recentSearches,
-                        onSelectQuery = { keyword ->
-                            viewModel.updateSearchQuery(keyword)
-                            viewModel.recordRecentSearch(keyword)
-                            keyboardController?.hide()
-                        },
-                        onRemoveQuery = { viewModel.removeRecentSearch(it) },
-                        onClearAll = { viewModel.clearRecentSearches() },
-                        backdrop = null,
-                        quality = null,
-                        config = uiState.liquidGlass,
-                        modifier = Modifier.padding(vertical = 6.dp)
-                    )
-                }
-
                 when (uiState.activeTab) {
                     GalleryTab.TIMELINE -> {
-                        if (inSearch) {
+                        val pullState = rememberPullToRefreshState()
+                        PullToRefreshBox(
+                            isRefreshing = uiState.isPullRefreshing,
+                            onRefresh = { viewModel.syncMediaStore(fromUserPull = true) },
+                            state = pullState,
+                            indicator = {
+                                PullToRefreshDefaults.Indicator(
+                                    state = pullState,
+                                    isRefreshing = uiState.isPullRefreshing,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = effectiveTopPad + 6.dp)
+                                )
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
                             PinchZoomMediaGrid(
                                 mediaItems = timelineMedia,
                                 columns = uiState.gridColumns,
@@ -999,49 +1050,9 @@ fun SmartGalleryApp(
                                 onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
                                 topContentPadding = effectiveTopPad,
                                 bottomContentPadding = effectiveBottomPad,
-                                emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
-                                emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
-                                    "Try a different filename or album name."
-                                } else {
-                                    "Type a keyword or pick a recent search above."
-                                }
+                                emptyTitle = "No photos or videos yet",
+                                emptySubtitle = "Allow media access and pull down to refresh."
                             )
-                        } else {
-                            val pullState = rememberPullToRefreshState()
-                            PullToRefreshBox(
-                                isRefreshing = uiState.isPullRefreshing,
-                                onRefresh = { viewModel.syncMediaStore(fromUserPull = true) },
-                                state = pullState,
-                                indicator = {
-                                    PullToRefreshDefaults.Indicator(
-                                        state = pullState,
-                                        isRefreshing = uiState.isPullRefreshing,
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier
-                                            .align(Alignment.TopCenter)
-                                            .padding(top = effectiveTopPad + 6.dp)
-                                    )
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                PinchZoomMediaGrid(
-                                    mediaItems = timelineMedia,
-                                    columns = uiState.gridColumns,
-                                    highlightedFileHash = uiState.highlightedFileHash,
-                                    onColumnsChanged = { viewModel.setGridColumns(it) },
-                                    onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
-                                    gridState = timelineGridState,
-                                    groupByDate = true,
-                                    selectedHashes = uiState.selectedHashes,
-                                    onSelectionChanged = { viewModel.setSelectedHashes(it) },
-                                    onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
-                                    topContentPadding = effectiveTopPad,
-                                    bottomContentPadding = effectiveBottomPad,
-                                    emptyTitle = "No photos or videos yet",
-                                    emptySubtitle = "Allow media access and pull down to refresh."
-                                )
-                            }
                         }
                     }
 
@@ -1075,11 +1086,12 @@ fun SmartGalleryApp(
                                         else viewModel.selectFolder(it.folderName)
                                     },
                                     onFolderLongClick = { viewModel.toggleFolderSelection(it.folderName) },
+                                    onSelectionChanged = { viewModel.setSelectedFolders(it) },
                                     topContentPadding = if (glassActive) effectiveTopPad + 8.dp else 12.dp,
                                     bottomContentPadding = if (glassActive) effectiveBottomPad else 12.dp
                                 )
                             } else {
-                                BackHandler(enabled = uiState.activeViewerMedia == null && !selectionMode) {
+                                BackHandler(enabled = uiState.activeViewerMedia == null && !selectionMode && !inSearch) {
                                     viewModel.selectFolder(null)
                                 }
                                 PinchZoomMediaGrid(
@@ -1193,7 +1205,7 @@ fun SmartGalleryApp(
                                     onColumnsChanged = { viewModel.setGridColumns(it) },
                                     onRestoreItem = { viewModel.restoreFromTrash(it.fileHash) },
                                     onDeleteItemPermanently = { viewModel.purgeTrashPermanently(listOf(it.fileHash)) },
-                                    onPurgeAll = { viewModel.purgeTrashPermanently(trashedMedia.map { it.fileHash }) }
+                                    onPurgeAll = { viewModel.emptyAllTrash(trashedMedia.map { it.fileHash }) }
                                 )
                             }
 
@@ -1207,12 +1219,13 @@ fun SmartGalleryApp(
                                     onRefresh = { viewModel.refreshStorageProfile() },
                                     onClearBucket = { viewModel.clearStorageBucket(it.id) },
                                     onClearAllCaches = { viewModel.clearAllCaches() },
-                                    onEmptyTrash = { viewModel.purgeTrashPermanently(trashedMedia.map { it.fileHash }) }
+                                    onEmptyTrash = { viewModel.emptyAllTrash(trashedMedia.map { it.fileHash }) },
+                                    onUnlockVault = { viewModel.openLibrarySection(LibrarySection.VAULT) }
                                 )
                             }
 
                             LibrarySection.SETTINGS -> {
-                                BackHandler(enabled = uiState.activeViewerMedia == null) {
+                                BackHandler(enabled = uiState.activeViewerMedia == null && !settingsSearchActive) {
                                     viewModel.openLibrarySection(LibrarySection.HOME)
                                 }
                                 val systemDark = isSystemInDarkTheme()
@@ -1232,21 +1245,43 @@ fun SmartGalleryApp(
                                 } else {
                                     "Material 3"
                                 }
+                                val launchExport = {
+                                    val ym = SimpleDateFormat("yyyy-MM", Locale.US).format(Date())
+                                    exportSettingsLauncher.launch("smart-ai-gallery-settings-$ym.json")
+                                }
                                 SettingsContent(
                                     autoLockVaultOnMinimize = uiState.autoLockVaultOnMinimize,
                                     defaultGridColumns = uiState.gridColumns,
                                     themesSummary = "$themeLabel • $glassSummary",
                                     hasAllFiles = hasAllFiles,
                                     hasManageMedia = hasManageMedia,
+                                    searchActive = settingsSearchActive,
+                                    searchQuery = settingsSearchQuery,
+                                    liquidGlassEnabled = uiState.liquidGlass.enabled,
                                     onAutoLockChanged = { viewModel.setAutoLockVaultOnMinimize(it) },
                                     onDefaultColumnsChanged = { viewModel.setGridColumns(it, persistDefault = true) },
-                                    onOpenThemes = { viewModel.openLibrarySection(LibrarySection.THEMES) },
+                                    onOpenThemes = {
+                                        settingsSearchActive = false
+                                        settingsSearchQuery = ""
+                                        viewModel.openLibrarySection(LibrarySection.THEMES)
+                                    },
+                                    onOpenLiquidGlassStudio = {
+                                        if (uiState.liquidGlass.enabled) {
+                                            showLiquidGlassStudio = true
+                                        } else {
+                                            settingsSearchActive = false
+                                            settingsSearchQuery = ""
+                                            viewModel.openLibrarySection(LibrarySection.THEMES)
+                                        }
+                                    },
                                     onRequestAllFiles = { SystemIntentHandler.requestManageExternalStorage(context) },
                                     onRequestManageMedia = { SystemIntentHandler.requestManageMediaPermission(context) },
-                                    onOpenStorage = { viewModel.openLibrarySection(LibrarySection.STORAGE) },
-                                    onExportSettings = {
-                                        exportSettingsLauncher.launch("smart-ai-gallery-settings.json")
+                                    onOpenStorage = {
+                                        settingsSearchActive = false
+                                        settingsSearchQuery = ""
+                                        viewModel.openLibrarySection(LibrarySection.STORAGE)
                                     },
+                                    onExportSettings = launchExport,
                                     onImportSettings = {
                                         importSettingsLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                     }
@@ -1275,8 +1310,8 @@ fun SmartGalleryApp(
             }
         }
 
-        // Floating Liquid Glass chrome (strictly top bar, search chips, bottom bar/selection bar & overflow menu)
-        if (glassActive) {
+        // Floating Liquid Glass chrome (hidden when dedicated Search overlay is open)
+        if (glassActive && !inSearch) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -1293,10 +1328,12 @@ fun SmartGalleryApp(
                     title = topTitle,
                     selectionMode = anySelectionMode,
                     selectedCount = if (albumSelectionMode) uiState.selectedFolders.size else uiState.selectedHashes.size,
-                    isSearchActive = inSearch,
+                    isSearchActive = false,
                     searchQuery = uiState.searchQuery,
                     showBack = inFolderDetail,
-                    showSearchButton = uiState.activeTab == GalleryTab.TIMELINE,
+                    showSearchButton = uiState.activeTab == GalleryTab.TIMELINE ||
+                        uiState.activeTab == GalleryTab.FOLDERS ||
+                        uiState.activeTab == GalleryTab.FAVORITES,
                     onBack = { viewModel.selectFolder(null) },
                     onClearSelection = {
                         if (albumSelectionMode) viewModel.clearFolderSelection() else viewModel.clearSelection()
@@ -1314,25 +1351,47 @@ fun SmartGalleryApp(
                         viewModel.recordRecentSearch(query)
                         keyboardController?.hide()
                     },
-                    onOpenMenu = { showTopMenu = true }
+                    onOpenMenu = { showTopMenu = true },
+                    overflowMenuContent = {
+                        // Overflow menu stays plain Material 3 per UiSurfaceConfig.TOP_OVERFLOW_MENU
+                        DropdownMenu(
+                            expanded = showTopMenu,
+                            onDismissRequest = { showTopMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Refresh media") },
+                                leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                onClick = {
+                                    showTopMenu = false
+                                    viewModel.syncMediaStore(fromUserPull = true)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Settings") },
+                                leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                                onClick = {
+                                    showTopMenu = false
+                                    viewModel.openLibrarySection(LibrarySection.SETTINGS)
+                                }
+                            )
+                            HorizontalDivider()
+                            listOf(2, 3, 4, 5).forEach { cols ->
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            if (uiState.gridColumns == cols) "$cols columns (current)"
+                                            else "$cols columns"
+                                        )
+                                    },
+                                    onClick = {
+                                        showTopMenu = false
+                                        viewModel.setGridColumns(cols, persistDefault = true)
+                                    }
+                                )
+                            }
+                        }
+                    }
                 )
-
-                if (showRecentChips) {
-                    RecentSearchChipsStrip(
-                        recentSearches = uiState.recentSearches,
-                        onSelectQuery = { keyword ->
-                            viewModel.updateSearchQuery(keyword)
-                            viewModel.recordRecentSearch(keyword)
-                            keyboardController?.hide()
-                        },
-                        onRemoveQuery = { viewModel.removeRecentSearch(it) },
-                        onClearAll = { viewModel.clearRecentSearches() },
-                        backdrop = backdrop,
-                        quality = effectiveGlassQuality,
-                        config = uiState.liquidGlass,
-                        modifier = Modifier.padding(top = 2.dp)
-                    )
-                }
             }
 
             if (albumSelectionMode) {
@@ -1344,6 +1403,10 @@ fun SmartGalleryApp(
                     onRename = {
                         albumRenameInput = uiState.selectedFolders.singleOrNull().orEmpty()
                         showAlbumRenameDialog = true
+                    },
+                    onCopy = {
+                        albumCopyFolderInput = ""
+                        showAlbumCopySheet = true
                     },
                     onMove = {
                         albumMoveFolderInput = ""
@@ -1395,29 +1458,94 @@ fun SmartGalleryApp(
                         }
                 )
             }
+        }
 
-            LiquidGlassOverflowMenu(
-                visible = showTopMenu,
-                backdrop = backdrop,
-                quality = effectiveGlassQuality,
-                config = uiState.liquidGlass,
-                currentGridColumns = uiState.gridColumns,
-                onDismiss = { showTopMenu = false },
-                onRefresh = { viewModel.syncMediaStore(fromUserPull = true) },
-                onOpenSettings = { viewModel.openLibrarySection(LibrarySection.SETTINGS) },
-                onSelectColumns = { viewModel.setGridColumns(it, persistDefault = true) }
+        // Dedicated full-screen Search overlay (plain Material 3, scoped to active tab/album)
+        if (inSearch) {
+            val q = uiState.searchQuery.trim()
+            val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
+            val placeholderText = when {
+                isAlbumNameSearch -> "Search album names"
+                inFolderDetail -> "Search in ${uiState.selectedFolder}"
+                uiState.activeTab == GalleryTab.FAVORITES -> "Search favorites"
+                else -> "Search photos or albums"
+            }
+            val scopedFolders = remember(folders, q, isAlbumNameSearch) {
+                if (!isAlbumNameSearch || q.isEmpty()) emptyList()
+                else folders.filter { it.folderName.contains(q, ignoreCase = true) }
+            }
+            val scopedMedia = remember(
+                uiState.activeTab,
+                inFolderDetail,
+                q,
+                timelineSearchResults,
+                activeFolderMedia,
+                favoriteMedia
+            ) {
+                if (q.isEmpty() || isAlbumNameSearch) {
+                    emptyList()
+                } else when {
+                    inFolderDetail -> activeFolderMedia.filter {
+                        File(it.filePath).name.contains(q, ignoreCase = true)
+                    }
+                    uiState.activeTab == GalleryTab.FAVORITES -> favoriteMedia.filter {
+                        File(it.filePath).name.contains(q, ignoreCase = true) ||
+                            it.folderName.contains(q, ignoreCase = true)
+                    }
+                    else -> timelineSearchResults
+                }
+            }
+            SearchOverlayScreen(
+                query = uiState.searchQuery,
+                placeholder = placeholderText,
+                isAlbumNameSearch = isAlbumNameSearch,
+                showRecentChips = uiState.activeTab == GalleryTab.TIMELINE,
+                recentSearches = uiState.recentSearches,
+                matchedFolders = scopedFolders,
+                matchedMedia = scopedMedia,
+                gridColumns = uiState.gridColumns,
+                onQueryChange = { viewModel.updateSearchQuery(it) },
+                onSubmitQuery = { query ->
+                    if (uiState.activeTab == GalleryTab.TIMELINE) {
+                        viewModel.recordRecentSearch(query)
+                    }
+                    keyboardController?.hide()
+                },
+                onRemoveRecent = { viewModel.removeRecentSearch(it) },
+                onClearRecents = { viewModel.clearRecentSearches() },
+                onColumnsChanged = { viewModel.setGridColumns(it) },
+                onFolderClick = { folder ->
+                    keyboardController?.hide()
+                    viewModel.setSearchActive(false)
+                    viewModel.selectFolder(folder.folderName)
+                },
+                onMediaClick = { media ->
+                    keyboardController?.hide()
+                    if (uiState.activeTab == GalleryTab.TIMELINE && q.isNotEmpty()) {
+                        viewModel.recordRecentSearch(q)
+                    }
+                    viewModel.openMediaViewer(media, scopedMedia, ViewerSource.TIMELINE)
+                },
+                onClose = {
+                    keyboardController?.hide()
+                    viewModel.setSearchActive(false)
+                }
             )
         }
 
         // Full-screen Viewer overlay layered ABOVE the mounted Scaffold (preserves exact scroll position!)
         val activeViewerMedia = uiState.activeViewerMedia
         if (activeViewerMedia != null) {
-            val liveViewerList = when (uiState.activeViewerSource) {
-                ViewerSource.TIMELINE -> timelineMedia
-                ViewerSource.FOLDER -> activeFolderMedia
-                ViewerSource.FAVORITES -> favoriteMedia
-                ViewerSource.VAULT -> vaultMedia
-                null -> uiState.activeViewerList
+            val liveViewerList = if (inSearch) {
+                uiState.activeViewerList
+            } else {
+                when (uiState.activeViewerSource) {
+                    ViewerSource.TIMELINE -> timelineMedia
+                    ViewerSource.FOLDER -> activeFolderMedia
+                    ViewerSource.FAVORITES -> favoriteMedia
+                    ViewerSource.VAULT -> vaultMedia
+                    null -> uiState.activeViewerList
+                }
             }.ifEmpty { uiState.activeViewerList.ifEmpty { listOf(activeViewerMedia) } }
 
             DeepZoomMediaViewer(
@@ -1482,7 +1610,7 @@ fun SmartGalleryApp(
                     }
                 )
         ) {
-            if (glassActive) {
+            if (glassActive && UiSurfaceConfig.usesLiquidGlass(UiChromeElement.TOAST, uiState.liquidGlass.enabled)) {
                 LiquidGlassContainer(
                     shape = RoundedCornerShape(24.dp),
                     backdrop = backdrop,
@@ -1864,12 +1992,97 @@ fun SmartGalleryApp(
             }
         )
     }
+
+    if (showAlbumCopySheet && uiState.selectedFolders.isNotEmpty()) {
+        val realDestinations = folders.map { it.folderName }
+            .distinct()
+            .filter { it != "Vault (.nomedia)" }
+            .sorted()
+        val albumCount = uiState.selectedFolders.size
+
+        ModalBottomSheet(
+            onDismissRequest = { showAlbumCopySheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp)
+            ) {
+                Text(
+                    text = "Copy items from $albumCount album${if (albumCount == 1) "" else "s"} to",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = albumCopyFolderInput,
+                        onValueChange = { albumCopyFolderInput = it },
+                        label = { Text("New album name") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        enabled = albumCopyFolderInput.isNotBlank(),
+                        onClick = {
+                            val name = albumCopyFolderInput.trim()
+                            showAlbumCopySheet = false
+                            viewModel.copySelectedAlbumsToFolder(name)
+                        }
+                    ) {
+                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
+                    }
+                }
+                if (realDestinations.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = "Existing albums",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(bottom = 4.dp)
+                    )
+                    realDestinations.forEach { folder ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    showAlbumCopySheet = false
+                                    viewModel.copySelectedAlbumsToFolder(folder)
+                                }
+                                .padding(vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FolderOpen,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Text(
+                                text = folder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable
 private fun AlbumActionBar(
     canRename: Boolean,
     onRename: () -> Unit,
+    onCopy: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1891,6 +2104,12 @@ private fun AlbumActionBar(
                 label = "Rename",
                 enabled = canRename,
                 onClick = onRename,
+                modifier = Modifier.weight(1f)
+            )
+            SelectionActionButton(
+                icon = Icons.Default.ContentCopy,
+                label = "Copy",
+                onClick = onCopy,
                 modifier = Modifier.weight(1f)
             )
             SelectionActionButton(
@@ -2018,13 +2237,18 @@ private fun StoragePermissionsDialog(
     onRequestManageMedia: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val allGranted = hasAllFiles && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasManageMedia)
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (allGranted) onDismiss() },
+        properties = DialogProperties(
+            dismissOnBackPress = allGranted,
+            dismissOnClickOutside = allGranted
+        ),
         title = { Text("Allow file management") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Without these permissions, deleting or hiding photos can't actually move files on your device.",
+                    text = "These permissions are required so deleting, moving, renaming, and hiding photos work reliably on your device.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2046,8 +2270,10 @@ private fun StoragePermissionsDialog(
             }
         },
         confirmButton = {
-            Button(onClick = onDismiss) {
-                Text(if (hasAllFiles && hasManageMedia) "Done" else "Not now")
+            if (allGranted) {
+                Button(onClick = onDismiss) {
+                    Text("Done")
+                }
             }
         }
     )
@@ -2061,10 +2287,21 @@ private fun AlbumsGrid(
     selectedFolders: Set<String>,
     onFolderClick: (FolderSummary) -> Unit,
     onFolderLongClick: (FolderSummary) -> Unit,
+    onSelectionChanged: ((Set<String>) -> Unit)? = null,
+    enableGlideSelect: Boolean = true,
     topContentPadding: androidx.compose.ui.unit.Dp = 12.dp,
-    bottomContentPadding: androidx.compose.ui.unit.Dp = 12.dp
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 12.dp,
+    emptyTitle: String = "No albums yet",
+    emptySubtitle: String = "Device folders containing photos or videos will show up here."
 ) {
     val haptics = LocalHapticFeedback.current
+    val viewConfig = LocalViewConfiguration.current
+    val longPressTimeoutMs = viewConfig.longPressTimeoutMillis
+    val touchSlopPx = viewConfig.touchSlop
+    val currentFolders by androidx.compose.runtime.rememberUpdatedState(folders)
+    val currentSelected by androidx.compose.runtime.rememberUpdatedState(selectedFolders)
+    val currentOnSelectionChanged by androidx.compose.runtime.rememberUpdatedState(onSelectionChanged)
+    var isDragSelecting by remember { mutableStateOf(false) }
     val selectionMode = selectedFolders.isNotEmpty()
 
     if (folders.isEmpty()) {
@@ -2083,13 +2320,13 @@ private fun AlbumsGrid(
             )
             Spacer(modifier = Modifier.height(14.dp))
             Text(
-                text = "No albums yet",
+                text = emptyTitle,
                 style = MaterialTheme.typography.titleMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                text = "Device folders containing photos or videos will show up here.",
+                text = emptySubtitle,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -2098,113 +2335,213 @@ private fun AlbumsGrid(
         return
     }
 
-    LazyVerticalGrid(
-        state = gridState,
-        columns = GridCells.Fixed(2),
-        contentPadding = PaddingValues(
-            start = 12.dp,
-            end = 12.dp,
-            top = topContentPadding,
-            bottom = bottomContentPadding
-        ),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = Modifier.fillMaxSize()
-    ) {
-        items(folders, key = { it.folderName }) { folder ->
-            val coverFile = remember(folder.coverPath) { File(folder.coverPath) }
-            val isSelected = folder.folderName in selectedFolders
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .combinedClickable(
-                        onClick = { onFolderClick(folder) },
-                        onLongClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                            onFolderLongClick(folder)
-                        }
-                    )
-                    .testTag("folder_card_${folder.folderName}")
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant)
-                        .then(
-                            if (isSelected) {
-                                Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
-                            } else {
-                                Modifier
-                            }
-                        )
-                ) {
-                    AsyncImage(
-                        model = coverFile,
-                        contentDescription = folder.folderName,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(if (isSelected) Modifier.alpha(0.82f) else Modifier)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomStart)
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
-                                )
-                            )
-                    )
-                    if (selectionMode) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(8.dp)
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (isSelected) MaterialTheme.colorScheme.primary
-                                    else Color.Black.copy(alpha = 0.38f)
-                                )
-                                .border(
-                                    width = 1.5.dp,
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.9f),
-                                    shape = CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (isSelected) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "Selected",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
+    val glideModifier = if (enableGlideSelect && onSelectionChanged != null) {
+        Modifier.pointerInput(Unit) {
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                val downPos = down.position
+                var longPressTriggered = false
+                val earlyExit = withTimeoutOrNull(longPressTimeoutMs) {
+                    while (true) {
+                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val pressedCount = event.changes.count { it.pressed }
+                        if (pressedCount == 0 || pressedCount >= 2) return@withTimeoutOrNull true
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
+                        if ((change.position - downPos).getDistance() > touchSlopPx) {
+                            return@withTimeoutOrNull true
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = folder.folderName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "${folder.mediaCount}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (earlyExit == null) {
+                    val liveFolders = currentFolders
+                    val hitIdx = findFolderIndexAt(gridState, liveFolders.size, downPos)
+                    if (hitIdx != null) {
+                        longPressTriggered = true
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        val base = currentSelected
+                        val shouldSelect = liveFolders[hitIdx].folderName !in base
+                        var lastIdx = hitIdx
+                        isDragSelecting = true
+                        currentOnSelectionChanged?.invoke(
+                            computeFolderRangeSelection(liveFolders, base, hitIdx, hitIdx, shouldSelect)
+                        )
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                val pressed = event.changes.firstOrNull { it.pressed }
+                                event.changes.forEach { it.consume() }
+                                if (pressed == null) break
+                                val nextIdx = findFolderIndexAt(gridState, currentFolders.size, pressed.position)
+                                if (nextIdx != null && nextIdx != lastIdx) {
+                                    lastIdx = nextIdx
+                                    currentOnSelectionChanged?.invoke(
+                                        computeFolderRangeSelection(currentFolders, base, hitIdx, nextIdx, shouldSelect)
+                                    )
+                                }
+                            }
+                        } finally {
+                            isDragSelecting = false
+                        }
+                    }
+                }
+                if (longPressTriggered) return@awaitEachGesture
+            }
+        }
+    } else {
+        Modifier
+    }
+
+    Box(modifier = Modifier.fillMaxSize().then(glideModifier)) {
+        LazyVerticalGrid(
+            state = gridState,
+            userScrollEnabled = !isDragSelecting,
+            columns = GridCells.Fixed(2),
+            contentPadding = PaddingValues(
+                start = 12.dp,
+                end = 12.dp,
+                top = topContentPadding,
+                bottom = bottomContentPadding
+            ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(folders, key = { it.folderName }) { folder ->
+                val coverFile = remember(folder.coverPath) { File(folder.coverPath) }
+                val isSelected = folder.folderName in selectedFolders
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .then(
+                            if (enableGlideSelect && onSelectionChanged != null) {
+                                Modifier.clickable { onFolderClick(folder) }
+                            } else {
+                                Modifier.combinedClickable(
+                                    onClick = { onFolderClick(folder) },
+                                    onLongClick = {
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onFolderLongClick(folder)
+                                    }
+                                )
+                            }
+                        )
+                        .testTag("folder_card_${folder.folderName}")
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                            .then(
+                                if (isSelected) {
+                                    Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(14.dp))
+                                } else {
+                                    Modifier
+                                }
+                            )
+                    ) {
+                        AsyncImage(
+                            model = coverFile,
+                            contentDescription = folder.folderName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .then(if (isSelected) Modifier.alpha(0.82f) else Modifier)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomStart)
+                                .fillMaxWidth()
+                                .height(36.dp)
+                                .background(
+                                    Brush.verticalGradient(
+                                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.45f))
+                                    )
+                                )
+                        )
+                        if (selectionMode) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(8.dp)
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primary
+                                        else Color.Black.copy(alpha = 0.38f)
+                                    )
+                                    .border(
+                                        width = 1.5.dp,
+                                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.9f),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = folder.folderName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${folder.mediaCount}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }
+}
+
+private fun findFolderIndexAt(
+    gridState: LazyGridState,
+    count: Int,
+    position: Offset
+): Int? {
+    val layoutInfo = gridState.layoutInfo
+    val px = position.x.toInt()
+    val py = position.y.toInt() - layoutInfo.beforeContentPadding
+    val visible = layoutInfo.visibleItemsInfo
+    if (visible.isEmpty()) return null
+    val exact = visible.firstOrNull { info ->
+        px in info.offset.x until (info.offset.x + info.size.width) &&
+            py in info.offset.y until (info.offset.y + info.size.height)
+    }
+    if (exact != null && exact.index in 0 until count) return exact.index
+    return null
+}
+
+private fun computeFolderRangeSelection(
+    folders: List<FolderSummary>,
+    base: Set<String>,
+    anchorIdx: Int,
+    currentIdx: Int,
+    shouldSelect: Boolean
+): Set<String> {
+    if (folders.isEmpty()) return base
+    val start = minOf(anchorIdx, currentIdx).coerceIn(0, folders.lastIndex)
+    val end = maxOf(anchorIdx, currentIdx).coerceIn(0, folders.lastIndex)
+    val result = base.toMutableSet()
+    for (i in start..end) {
+        if (shouldSelect) result.add(folders[i].folderName) else result.remove(folders[i].folderName)
+    }
+    return result
 }
 
 @Composable
@@ -2309,7 +2646,8 @@ private fun StorageProfilingContent(
     onRefresh: () -> Unit,
     onClearBucket: (StorageBucket) -> Unit,
     onClearAllCaches: () -> Unit,
-    onEmptyTrash: () -> Unit
+    onEmptyTrash: () -> Unit,
+    onUnlockVault: () -> Unit
 ) {
     var confirmEmptyTrash by remember { mutableStateOf(false) }
 
@@ -2339,7 +2677,7 @@ private fun StorageProfilingContent(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "App storage • ${StorageProfiler.formatBytes(summary.reclaimableCacheBytes)} can be cleared",
+                            text = "App storage • ${StorageProfiler.formatBytes(summary.reclaimableCacheBytes)} cache can be cleared",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2355,9 +2693,9 @@ private fun StorageProfilingContent(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Segmented horizontal usage bar
+                // Segmented horizontal usage bar (excludes locked Vault)
                 val nonZeroTotal = summary.totalBytes.coerceAtLeast(1L).toFloat()
-                val activeSegments = summary.buckets.filter { it.bytes > 0L }
+                val activeSegments = summary.buckets.filter { !it.isLocked && it.bytes > 0L }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -2388,16 +2726,16 @@ private fun StorageProfilingContent(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         if (summary.reclaimableCacheBytes > 0L) {
-                            "Clear temporary files (${StorageProfiler.formatBytes(summary.reclaimableCacheBytes)})"
+                            "Clear cache (${StorageProfiler.formatBytes(summary.reclaimableCacheBytes)})"
                         } else {
-                            "No temporary files to clear"
+                            "No cache to clear"
                         }
                     )
                 }
             }
         }
 
-        // Individual category rows with one-tap delete buttons
+        // Individual category rows with one-tap actions
         summary.buckets.forEach { bucket ->
             Surface(
                 color = MaterialTheme.colorScheme.surface,
@@ -2421,7 +2759,11 @@ private fun StorageProfilingContent(
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )
-                        val countLabel = bucket.itemCount?.let { "$it file${if (it == 1) "" else "s"} • " } ?: ""
+                        val countLabel = if (bucket.isLocked) {
+                            ""
+                        } else {
+                            bucket.itemCount?.let { "$it file${if (it == 1) "" else "s"} • " } ?: ""
+                        }
                         Text(
                             text = "$countLabel${bucket.subtitle}",
                             style = MaterialTheme.typography.bodySmall,
@@ -2430,9 +2772,9 @@ private fun StorageProfilingContent(
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = StorageProfiler.formatBytes(bucket.bytes),
+                            text = if (bucket.isLocked) "Locked" else StorageProfiler.formatBytes(bucket.bytes),
                             style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = if (bucket.isLocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
                         )
                         when (bucket.action) {
                             StorageBucketAction.CLEAR_CACHE -> {
@@ -2453,6 +2795,14 @@ private fun StorageProfilingContent(
                                     ) {
                                         Text("Empty", color = MaterialTheme.colorScheme.tertiary)
                                     }
+                                }
+                            }
+                            StorageBucketAction.UNLOCK_VAULT -> {
+                                TextButton(
+                                    onClick = onUnlockVault,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Unlock", color = MaterialTheme.colorScheme.primary)
                                 }
                             }
                             StorageBucketAction.INFO_ONLY -> Unit
@@ -2488,6 +2838,197 @@ private fun StorageProfilingContent(
     }
 }
 
+private data class SearchableSettingItem(
+    val title: String,
+    val subtitle: String,
+    val section: String,
+    val icon: ImageVector,
+    val keywords: String,
+    val onClick: () -> Unit
+)
+
+@Composable
+private fun highlightMatchedText(
+    text: String,
+    query: String
+): AnnotatedString {
+    val q = query.trim()
+    if (q.isEmpty()) return AnnotatedString(text)
+    val highlightBg = MaterialTheme.colorScheme.primaryContainer
+    val highlightFg = MaterialTheme.colorScheme.onPrimaryContainer
+    return buildAnnotatedString {
+        append(text)
+        var start = 0
+        while (start < text.length) {
+            val idx = text.indexOf(q, startIndex = start, ignoreCase = true)
+            if (idx < 0) break
+            addStyle(
+                style = SpanStyle(
+                    background = highlightBg,
+                    color = highlightFg,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                start = idx,
+                end = idx + q.length
+            )
+            start = idx + q.length
+        }
+    }
+}
+
+@Composable
+private fun SearchOverlayScreen(
+    query: String,
+    placeholder: String,
+    isAlbumNameSearch: Boolean,
+    showRecentChips: Boolean,
+    recentSearches: List<String>,
+    matchedFolders: List<FolderSummary>,
+    matchedMedia: List<MediaFileEntity>,
+    gridColumns: Int,
+    onQueryChange: (String) -> Unit,
+    onSubmitQuery: (String) -> Unit,
+    onRemoveRecent: (String) -> Unit,
+    onClearRecents: () -> Unit,
+    onColumnsChanged: (Int) -> Unit,
+    onFolderClick: (FolderSummary) -> Unit,
+    onMediaClick: (MediaFileEntity) -> Unit,
+    onClose: () -> Unit
+) {
+    val focusRequester = remember { FocusRequester() }
+    val searchGridState = rememberLazyGridState()
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    // Dedicated opaque search screen (plain Material 3 per UiSurfaceConfig.SEARCH_SCREEN)
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onClose) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
+                }
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    placeholder = { Text(placeholder) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(24.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onSubmitQuery(query) }),
+                    trailingIcon = {
+                        if (query.isNotEmpty()) {
+                            IconButton(onClick = { onQueryChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Clear")
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
+                        .focusRequester(focusRequester)
+                        .testTag("timeline_search_input")
+                )
+            }
+
+            if (showRecentChips && recentSearches.isNotEmpty()) {
+                RecentSearchChipsStrip(
+                    recentSearches = recentSearches,
+                    onSelectQuery = { keyword ->
+                        onQueryChange(keyword)
+                        onSubmitQuery(keyword)
+                    },
+                    onRemoveQuery = onRemoveRecent,
+                    onClearAll = onClearRecents,
+                    backdrop = null,
+                    quality = null,
+                    config = LiquidGlassConfig(enabled = false),
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
+
+            val trimmed = query.trim()
+            when {
+                trimmed.isEmpty() -> {
+                    Box(
+                        modifier = Modifier.fillMaxSize().padding(32.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.Search,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(44.dp)
+                            )
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Text(
+                                text = "No results",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = placeholder,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+                isAlbumNameSearch -> {
+                    AlbumsGrid(
+                        folders = matchedFolders,
+                        gridState = searchGridState,
+                        selectedFolders = emptySet(),
+                        onFolderClick = onFolderClick,
+                        onFolderLongClick = {},
+                        onSelectionChanged = null,
+                        enableGlideSelect = false,
+                        topContentPadding = 12.dp,
+                        bottomContentPadding = 16.dp,
+                        emptyTitle = "No results",
+                        emptySubtitle = "No album names match \"$trimmed\"."
+                    )
+                }
+                else -> {
+                    PinchZoomMediaGrid(
+                        mediaItems = matchedMedia,
+                        columns = gridColumns,
+                        highlightedFileHash = null,
+                        onColumnsChanged = onColumnsChanged,
+                        onMediaClick = onMediaClick,
+                        gridState = searchGridState,
+                        groupByDate = false,
+                        selectedHashes = emptySet(),
+                        onSelectionChanged = null,
+                        topContentPadding = 4.dp,
+                        bottomContentPadding = 16.dp,
+                        emptyTitle = "No results",
+                        emptySubtitle = "Nothing matches \"$trimmed\"."
+                    )
+                }
+            }
+        }
+    }
+}
+
 @Composable
 private fun SettingsContent(
     autoLockVaultOnMinimize: Boolean,
@@ -2495,15 +3036,239 @@ private fun SettingsContent(
     themesSummary: String,
     hasAllFiles: Boolean,
     hasManageMedia: Boolean,
+    searchActive: Boolean,
+    searchQuery: String,
+    liquidGlassEnabled: Boolean,
     onAutoLockChanged: (Boolean) -> Unit,
     onDefaultColumnsChanged: (Int) -> Unit,
     onOpenThemes: () -> Unit,
+    onOpenLiquidGlassStudio: () -> Unit,
     onRequestAllFiles: () -> Unit,
     onRequestManageMedia: () -> Unit,
     onOpenStorage: () -> Unit,
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit
 ) {
+    if (searchActive) {
+        val allEntries = remember(
+            autoLockVaultOnMinimize,
+            themesSummary,
+            liquidGlassEnabled,
+            hasAllFiles,
+            hasManageMedia,
+            defaultGridColumns
+        ) {
+            listOf(
+                SearchableSettingItem(
+                    title = "Auto-lock Vault on minimize",
+                    subtitle = "Locks Private Vault immediately when leaving the app",
+                    section = "Security",
+                    icon = Icons.Default.Lock,
+                    keywords = "vault lock minimize security privacy",
+                    onClick = { onAutoLockChanged(!autoLockVaultOnMinimize) }
+                ),
+                SearchableSettingItem(
+                    title = "Themes & customizations",
+                    subtitle = themesSummary,
+                    section = "Appearance",
+                    icon = Icons.Default.Palette,
+                    keywords = "theme dark light system amoled glass appearance",
+                    onClick = onOpenThemes
+                ),
+                SearchableSettingItem(
+                    title = "Background theme (System / Dark / Light)",
+                    subtitle = "Choose app background theme",
+                    section = "Themes & customizations",
+                    icon = Icons.Default.Palette,
+                    keywords = "background dark light system theme mode",
+                    onClick = onOpenThemes
+                ),
+                SearchableSettingItem(
+                    title = "True dark (AMOLED)",
+                    subtitle = "Pure #000000 black backgrounds for OLED screens",
+                    section = "Themes & customizations",
+                    icon = Icons.Default.Palette,
+                    keywords = "true black amoled oled dark",
+                    onClick = onOpenThemes
+                ),
+                SearchableSettingItem(
+                    title = "Liquid Glass",
+                    subtitle = if (liquidGlassEnabled) "On" else "Off",
+                    section = "Themes & customizations",
+                    icon = Icons.Default.Tune,
+                    keywords = "liquid glass refraction blur tint",
+                    onClick = onOpenThemes
+                ),
+                SearchableSettingItem(
+                    title = "Customize Liquid Glass",
+                    subtitle = "Live studio with pinned preview, tint, blur & nav bar size",
+                    section = "Themes & customizations",
+                    icon = Icons.Default.Tune,
+                    keywords = "studio customize tint opacity blur edge nav bar size spacing",
+                    onClick = onOpenLiquidGlassStudio
+                ),
+                SearchableSettingItem(
+                    title = "Glass on viewer bottom bar",
+                    subtitle = "Apply Liquid Glass to Share/Edit/Info/Trash/More pill",
+                    section = "Themes & customizations",
+                    icon = Icons.Default.Tune,
+                    keywords = "viewer bottom bar glass share edit info",
+                    onClick = onOpenThemes
+                ),
+                SearchableSettingItem(
+                    title = "Hide bars while scrolling",
+                    subtitle = "Slides top and bottom bars away on brisk downward scroll",
+                    section = "Themes & customizations",
+                    icon = Icons.Default.Tune,
+                    keywords = "hide bars scroll auto hide nav top bar",
+                    onClick = onOpenThemes
+                ),
+                SearchableSettingItem(
+                    title = "Detach search button",
+                    subtitle = "Separate circular Search button beside the top bar",
+                    section = "Themes & customizations",
+                    icon = Icons.Default.Search,
+                    keywords = "detach search button circle top bar",
+                    onClick = onOpenThemes
+                ),
+                SearchableSettingItem(
+                    title = "Default grid columns",
+                    subtitle = "Currently $defaultGridColumns columns",
+                    section = "Appearance",
+                    icon = Icons.Default.PhotoLibrary,
+                    keywords = "grid columns layout size",
+                    onClick = { onDefaultColumnsChanged(if (defaultGridColumns >= 5) 2 else defaultGridColumns + 1) }
+                ),
+                SearchableSettingItem(
+                    title = "Storage & cache",
+                    subtitle = "See app storage, Private Vault, Trash, and clear cache",
+                    section = "Storage",
+                    icon = Icons.Default.Storage,
+                    keywords = "storage cache clear trash vault space",
+                    onClick = onOpenStorage
+                ),
+                SearchableSettingItem(
+                    title = "Export settings (JSON)",
+                    subtitle = "Save theme, layout, and appearance preferences",
+                    section = "Backup",
+                    icon = Icons.Default.FileUpload,
+                    keywords = "export backup save json settings",
+                    onClick = onExportSettings
+                ),
+                SearchableSettingItem(
+                    title = "Import settings (JSON)",
+                    subtitle = "Restore preferences from a saved JSON file",
+                    section = "Backup",
+                    icon = Icons.Default.FileDownload,
+                    keywords = "import restore load json settings",
+                    onClick = onImportSettings
+                ),
+                SearchableSettingItem(
+                    title = "All files access",
+                    subtitle = if (hasAllFiles) "Allowed" else "Required for real Trash, Vault, Move & Rename",
+                    section = "Permissions",
+                    icon = Icons.Default.Security,
+                    keywords = "permission all files storage access",
+                    onClick = onRequestAllFiles
+                ),
+                SearchableSettingItem(
+                    title = "Manage media",
+                    subtitle = if (hasManageMedia) "Allowed" else "Skip extra system delete confirmation prompts",
+                    section = "Permissions",
+                    icon = Icons.Default.Security,
+                    keywords = "permission manage media delete",
+                    onClick = onRequestManageMedia
+                )
+            )
+        }
+        val q = searchQuery.trim()
+        val matches = remember(allEntries, q) {
+            if (q.isEmpty()) emptyList()
+            else allEntries.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.subtitle.contains(q, ignoreCase = true) ||
+                    it.section.contains(q, ignoreCase = true) ||
+                    it.keywords.contains(q, ignoreCase = true)
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (matches.isEmpty()) {
+                Box(
+                    modifier = Modifier.fillMaxWidth().padding(top = 64.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            imageVector = Icons.Default.Search,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "No results",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = if (q.isEmpty()) "Type a setting name to search." else "No settings match \"$q\".",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            } else {
+                matches.forEach { item ->
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = item.onClick)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = item.icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(14.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = highlightMatchedText(item.title, q),
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = highlightMatchedText("${item.section} • ${item.subtitle}", q),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Default.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2592,7 +3357,7 @@ private fun SettingsContent(
         LibraryRowCard(
             icon = Icons.Default.Storage,
             title = "Storage & cache",
-            subtitle = "See app storage and clear temporary files",
+            subtitle = "See app storage and clear cache",
             onClick = onOpenStorage
         )
 

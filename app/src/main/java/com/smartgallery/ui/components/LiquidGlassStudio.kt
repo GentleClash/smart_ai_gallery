@@ -298,12 +298,6 @@ fun LiquidGlassStudioDialog(
                         checked = config.detachSearchButton,
                         onCheckedChange = { onConfigChange(config.copy(detachSearchButton = it), true) }
                     )
-                    GlassToggleRow(
-                        title = "Viewer bottom bar",
-                        subtitle = "Glass on Share/Edit/Info/Trash/More pill only (keeps More menu plain & readable)",
-                        checked = config.viewerControlsLiquidGlass,
-                        onCheckedChange = { onConfigChange(config.copy(viewerControlsLiquidGlass = it), true) }
-                    )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.22f))
 

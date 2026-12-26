@@ -35,6 +35,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Favorite
@@ -106,7 +107,8 @@ fun LiquidGlassTopBarPill(
     onSearchQueryChange: (String) -> Unit,
     onSubmitSearch: (String) -> Unit,
     onOpenMenu: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    overflowMenuContent: @Composable () -> Unit = {}
 ) {
     val isLightBackdrop = isLightAppBackdrop()
     val useDarkFg = isLightGlassSurface(config, isLightBackdrop = isLightBackdrop)
@@ -253,8 +255,11 @@ fun LiquidGlassTopBarPill(
                                 )
                             }
                         }
-                        IconButton(onClick = onOpenMenu) {
-                            Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = fgColor)
+                        Box {
+                            IconButton(onClick = onOpenMenu) {
+                                Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = fgColor)
+                            }
+                            overflowMenuContent()
                         }
                     }
                 }
@@ -445,7 +450,7 @@ fun LiquidGlassSelectionActionPill(
 }
 
 /**
- * Floating Liquid Glass action pill for whole-album selection (Rename, Move, Delete to Trash).
+ * Floating Liquid Glass action pill for whole-album selection (Rename, Copy, Move, Delete to Trash).
  */
 @Composable
 fun LiquidGlassAlbumActionPill(
@@ -454,6 +459,7 @@ fun LiquidGlassAlbumActionPill(
     config: LiquidGlassConfig,
     canRename: Boolean,
     onRename: () -> Unit,
+    onCopy: () -> Unit,
     onMove: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -479,7 +485,7 @@ fun LiquidGlassAlbumActionPill(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(config.navButtonSpacingDp.dp)
         ) {
@@ -490,6 +496,14 @@ fun LiquidGlassAlbumActionPill(
                 fgColor = fgColor,
                 enabled = canRename,
                 onClick = onRename,
+                modifier = Modifier.weight(1f)
+            )
+            GlassActionItem(
+                selected = false,
+                icon = Icons.Default.ContentCopy,
+                label = "Copy",
+                fgColor = fgColor,
+                onClick = onCopy,
                 modifier = Modifier.weight(1f)
             )
             GlassActionItem(
@@ -545,153 +559,6 @@ private fun GlassActionItem(
             color = if (selected) MaterialTheme.colorScheme.primary else fgColor,
             maxLines = 1,
             softWrap = false
-        )
-    }
-}
-
-/**
- * Contextual overflow menu rendered in-window over the shared [Backdrop].
- */
-@Composable
-fun LiquidGlassOverflowMenu(
-    visible: Boolean,
-    backdrop: Backdrop,
-    quality: LiquidGlassQuality,
-    config: LiquidGlassConfig,
-    currentGridColumns: Int,
-    onDismiss: () -> Unit,
-    onRefresh: () -> Unit,
-    onOpenSettings: () -> Unit,
-    onSelectColumns: (Int) -> Unit
-) {
-    if (visible) {
-        BackHandler(onBack = onDismiss)
-    }
-    val isLightBackdrop = isLightAppBackdrop()
-    val useDarkFg = isLightGlassSurface(config, extraOpacity = MENU_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
-    val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        if (visible) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onDismiss
-                    )
-            )
-        }
-        AnimatedVisibility(
-            visible = visible,
-            enter = fadeIn(tween(150)) + scaleIn(tween(160), initialScale = 0.92f),
-            exit = fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.94f),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .statusBarsPadding()
-                .padding(top = 68.dp, end = 14.dp)
-        ) {
-            LiquidGlassContainer(
-                shape = RoundedCornerShape(22.dp),
-                backdrop = backdrop,
-                quality = quality,
-                config = config,
-                extraTintOpacity = MENU_EXTRA_TINT_OPACITY,
-                refractionHeight = 16.dp,
-                refractionAmount = 22.dp,
-                shadowRadius = 22.dp,
-                modifier = Modifier.width(220.dp)
-            ) {
-                Column(modifier = Modifier.padding(vertical = 8.dp)) {
-                    GlassMenuRow(
-                        icon = Icons.Default.Refresh,
-                        label = "Refresh media",
-                        fgColor = fgColor,
-                        onClick = {
-                            onDismiss()
-                            onRefresh()
-                        }
-                    )
-                    GlassMenuRow(
-                        icon = Icons.Default.Settings,
-                        label = "Settings",
-                        fgColor = fgColor,
-                        onClick = {
-                            onDismiss()
-                            onOpenSettings()
-                        }
-                    )
-                    HorizontalDivider(
-                        color = fgColor.copy(alpha = 0.14f),
-                        modifier = Modifier.padding(vertical = 6.dp, horizontal = 14.dp)
-                    )
-                    Text(
-                        text = "Grid columns",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = mutedColor,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
-                    )
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        listOf(2, 3, 4, 5).forEach { cols ->
-                            val selected = currentGridColumns == cols
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .background(if (selected) GlassActivePill else fgColor.copy(alpha = 0.08f))
-                                    .clickable {
-                                        onDismiss()
-                                        onSelectColumns(cols)
-                                    }
-                                    .padding(vertical = 8.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = "$cols",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else fgColor
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GlassMenuRow(
-    icon: ImageVector,
-    label: String,
-    fgColor: Color,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = fgColor,
-            modifier = Modifier.size(19.dp)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyMedium,
-            color = fgColor
         )
     }
 }

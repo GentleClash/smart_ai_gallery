@@ -97,12 +97,15 @@ class GalleryViewModel(
     private val checkedMissingHashes = HashSet<String>()
     private var pruneBatchJob: Job? = null
 
-    val timelineMedia: StateFlow<List<MediaFileEntity>> = _uiState
+    val timelineMedia: StateFlow<List<MediaFileEntity>> = repository.timelineMedia
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val timelineSearchResults: StateFlow<List<MediaFileEntity>> = _uiState
         .map { it.searchQuery }
         .distinctUntilChanged()
         .flatMapLatest { query ->
             if (query.isBlank()) {
-                repository.timelineMedia
+                kotlinx.coroutines.flow.flowOf(emptyList())
             } else {
                 repository.searchPublicMedia(query)
             }
@@ -176,8 +179,8 @@ class GalleryViewModel(
                 selectedFolders = emptySet(),
                 highlightedFileHash = null,
                 selectedHashes = emptySet(),
-                isSearchActive = if (tab != GalleryTab.TIMELINE) false else it.isSearchActive,
-                searchQuery = if (tab != GalleryTab.TIMELINE) "" else it.searchQuery
+                isSearchActive = false,
+                searchQuery = ""
             )
         }
     }
@@ -189,7 +192,9 @@ class GalleryViewModel(
                 librarySection = section,
                 selectedFolders = emptySet(),
                 highlightedFileHash = null,
-                selectedHashes = emptySet()
+                selectedHashes = emptySet(),
+                isSearchActive = false,
+                searchQuery = ""
             )
         }
         if (section == LibrarySection.STORAGE) {
@@ -286,6 +291,10 @@ class GalleryViewModel(
         }
     }
 
+    fun setSelectedFolders(folders: Set<String>) {
+        _uiState.update { it.copy(selectedFolders = folders, selectedHashes = emptySet()) }
+    }
+
     fun selectAllFolders(allFolders: List<FolderSummary>) {
         val allNames = allFolders.map { it.folderName }.toSet()
         _uiState.update { state ->
@@ -330,6 +339,25 @@ class GalleryViewModel(
                         "Moved $moved item${if (moved == 1) "" else "s"} to $clean"
                     } else {
                         "Nothing moved"
+                    }
+                )
+            }
+        }
+    }
+
+    fun copySelectedAlbumsToFolder(targetFolder: String) {
+        val sources = _uiState.value.selectedFolders.toList()
+        val clean = targetFolder.trim()
+        if (sources.isEmpty() || clean.isEmpty()) return
+        viewModelScope.launch {
+            val copied = repository.copyAlbumsToFolder(sources, clean)
+            _uiState.update {
+                it.copy(
+                    selectedFolders = emptySet(),
+                    statusBannerMessage = if (copied > 0) {
+                        "Copied $copied item${if (copied == 1) "" else "s"} to $clean"
+                    } else {
+                        "Nothing copied"
                     }
                 )
             }
@@ -856,6 +884,33 @@ class GalleryViewModel(
         }
     }
 
+    fun emptyAllTrash(fileHashes: List<String>) {
+        viewModelScope.launch {
+            when (val result = repository.emptyTrash(fileHashes)) {
+                is TrashOperationResult.Success -> {
+                    _uiState.update {
+                        it.copy(
+                            selectedHashes = emptySet(),
+                            statusBannerMessage = if (result.affectedCount > 0) "Trash emptied" else "Trash is already empty"
+                        )
+                    }
+                    refreshStorageProfile()
+                }
+                is TrashOperationResult.PermissionRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            permissionPromptRequested = true,
+                            statusBannerMessage = "Allow storage access to empty Trash."
+                        )
+                    }
+                }
+                is TrashOperationResult.Failed -> {
+                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+                }
+            }
+        }
+    }
+
     fun moveMediaToVault(fileHash: String) {
         viewModelScope.launch {
             when (val result = repository.moveMediaToVault(listOf(fileHash))) {
@@ -914,6 +969,7 @@ class GalleryViewModel(
 
     fun onBiometricUnlockSuccess() {
         _uiState.update { it.copy(isVaultUnlocked = true, vaultPinError = null) }
+        refreshStorageProfile()
     }
 
     fun verifyVaultPin(pin: String) {
@@ -921,6 +977,7 @@ class GalleryViewModel(
             val valid = vaultAuthManager.verifyPin(pin)
             if (valid) {
                 _uiState.update { it.copy(isVaultUnlocked = true, vaultPinError = null) }
+                refreshStorageProfile()
             } else {
                 _uiState.update { it.copy(vaultPinError = "Incorrect PIN") }
             }
@@ -950,6 +1007,7 @@ class GalleryViewModel(
                 activeViewerList = if (viewingPrivate) emptyList() else state.activeViewerList
             )
         }
+        refreshStorageProfile()
     }
 
     fun refreshStorageProfile() {

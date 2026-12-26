@@ -190,7 +190,11 @@ fun DeepZoomMediaViewer(
 
     val effectiveViewerGlassQuality = resolveEffectiveGlassQuality(
         context = context,
-        enabled = liquidGlassConfig.enabled && liquidGlassConfig.viewerControlsLiquidGlass,
+        enabled = com.smartgallery.core.settings.UiSurfaceConfig.usesLiquidGlass(
+            element = com.smartgallery.core.settings.UiChromeElement.VIEWER_BOTTOM_BAR,
+            liquidGlassEnabled = liquidGlassConfig.enabled,
+            viewerControlsLiquidGlass = liquidGlassConfig.viewerControlsLiquidGlass
+        ),
         requested = liquidGlassConfig.quality
     )
     val viewerGlassActive = effectiveViewerGlassQuality != null

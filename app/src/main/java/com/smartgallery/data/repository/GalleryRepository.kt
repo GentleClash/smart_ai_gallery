@@ -740,7 +740,11 @@ class GalleryRepository(
             dao.setFavoritesBatch(fileHashes, if (isFavorite) 1 else 0)
         }
 
-    suspend fun moveFileToFolder(fileHash: String, targetFolderName: String): Boolean =
+    suspend fun moveFileToFolder(
+        fileHash: String,
+        targetFolderName: String,
+        scanPathsCollector: MutableList<String>? = null
+    ): Boolean =
         withContext(Dispatchers.IO) {
             val media = dao.getMediaByHash(fileHash) ?: return@withContext false
             val srcFile = File(media.filePath)
@@ -761,12 +765,17 @@ class GalleryRepository(
                 if (!moved) return@withContext false
 
                 if (media.isPrivate == 0) {
-                    MediaScannerConnection.scanFile(
-                        context,
-                        arrayOf(srcFile.absolutePath, destFile.absolutePath),
-                        null,
-                        null
-                    )
+                    if (scanPathsCollector != null) {
+                        scanPathsCollector.add(srcFile.absolutePath)
+                        scanPathsCollector.add(destFile.absolutePath)
+                    } else {
+                        MediaScannerConnection.scanFile(
+                            context,
+                            arrayOf(srcFile.absolutePath, destFile.absolutePath),
+                            null,
+                            null
+                        )
+                    }
                 }
                 destFile.absolutePath
             } else {
@@ -787,12 +796,45 @@ class GalleryRepository(
     suspend fun moveFilesToFolderBatch(fileHashes: List<String>, targetFolderName: String): Int =
         withContext(Dispatchers.IO) {
             var movedCount = 0
+            val pathsToScan = ArrayList<String>(fileHashes.size * 2)
             for (hash in fileHashes) {
-                if (moveFileToFolder(hash, targetFolderName)) {
+                if (moveFileToFolder(hash, targetFolderName, pathsToScan)) {
                     movedCount++
                 }
             }
+            if (pathsToScan.isNotEmpty()) {
+                MediaScannerConnection.scanFile(context, pathsToScan.toTypedArray(), null, null)
+            }
             movedCount
+        }
+
+    suspend fun copyAlbumsToFolder(sourceFolders: List<String>, targetFolderName: String): Int =
+        withContext(Dispatchers.IO) {
+            val sanitized = targetFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") return@withContext 0
+            val hashes = dao.getMediaHashesInFolders(sourceFolders)
+            if (hashes.isEmpty()) return@withContext 0
+            val pathsToScan = ArrayList<String>(hashes.size)
+            val mimesToScan = ArrayList<String>(hashes.size)
+            var copiedCount = 0
+            for (hash in hashes) {
+                val created = copyOrDuplicateFile(
+                    fileHash = hash,
+                    targetFolderName = sanitized,
+                    scanPathsCollector = pathsToScan,
+                    scanMimesCollector = mimesToScan
+                )
+                if (created != null) copiedCount++
+            }
+            if (pathsToScan.isNotEmpty()) {
+                MediaScannerConnection.scanFile(
+                    context,
+                    pathsToScan.toTypedArray(),
+                    mimesToScan.toTypedArray(),
+                    null
+                )
+            }
+            copiedCount
         }
 
     suspend fun renameAlbum(oldFolderName: String, newFolderName: String): Int =
@@ -854,6 +896,9 @@ class GalleryRepository(
             result
         }
 
+    suspend fun emptyTrash(fileHashes: List<String>): TrashOperationResult =
+        trashManager.emptyTrash(fileHashes)
+
     suspend fun renameFile(fileHash: String, newFileName: String): Boolean =
         withContext(Dispatchers.IO) {
             val sanitized = newFileName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
@@ -906,7 +951,9 @@ class GalleryRepository(
      */
     suspend fun copyOrDuplicateFile(
         fileHash: String,
-        targetFolderName: String? = null
+        targetFolderName: String? = null,
+        scanPathsCollector: MutableList<String>? = null,
+        scanMimesCollector: MutableList<String>? = null
     ): String? = withContext(Dispatchers.IO) {
         val media = dao.getMediaByHash(fileHash) ?: return@withContext null
         val srcFile = File(media.filePath)
@@ -930,12 +977,17 @@ class GalleryRepository(
             if (!copied) return@withContext null
 
             if (media.isPrivate == 0) {
-                MediaScannerConnection.scanFile(
-                    context,
-                    arrayOf(destFile.absolutePath),
-                    arrayOf(media.mimeType),
-                    null
-                )
+                if (scanPathsCollector != null && scanMimesCollector != null) {
+                    scanPathsCollector.add(destFile.absolutePath)
+                    scanMimesCollector.add(media.mimeType)
+                } else {
+                    MediaScannerConnection.scanFile(
+                        context,
+                        arrayOf(destFile.absolutePath),
+                        arrayOf(media.mimeType),
+                        null
+                    )
+                }
             }
             destFile.absolutePath to XxHash64.computeFastFileHash(destFile)
         } else {
