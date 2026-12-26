@@ -93,8 +93,13 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
@@ -122,7 +127,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -139,7 +146,7 @@ import com.kyant.backdrop.backdrops.layerBackdrop
 import com.kyant.backdrop.backdrops.rememberLayerBackdrop
 import com.smartgallery.core.security.VaultAuthManager
 import com.smartgallery.core.settings.AppPreferences
-import com.smartgallery.core.settings.LiquidGlassQuality
+import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.storage.StorageBucket
 import com.smartgallery.core.storage.StorageBucketAction
 import com.smartgallery.core.storage.StorageProfileSummary
@@ -159,8 +166,10 @@ import com.smartgallery.ui.components.LiquidGlassContainer
 import com.smartgallery.ui.components.LiquidGlassMoveSheet
 import com.smartgallery.ui.components.LiquidGlassOverflowMenu
 import com.smartgallery.ui.components.LiquidGlassSelectionActionPill
+import com.smartgallery.ui.components.LiquidGlassStudioCard
 import com.smartgallery.ui.components.LiquidGlassTopBarPill
 import com.smartgallery.ui.components.PinchZoomMediaGrid
+import com.smartgallery.ui.components.RecentSearchChipsStrip
 import com.smartgallery.ui.components.resolveEffectiveGlassQuality
 import com.smartgallery.ui.theme.SmartAIGalleryTheme
 import com.smartgallery.ui.viewer.DeepZoomMediaViewer
@@ -340,7 +349,11 @@ fun SmartGalleryApp(
         return
     }
 
+    val keyboardController = LocalSoftwareKeyboardController.current
     val handleMediaClick: (MediaFileEntity, List<MediaFileEntity>, ViewerSource) -> Unit = { media, list, source ->
+        if (source == ViewerSource.TIMELINE && uiState.isSearchActive && uiState.searchQuery.isNotBlank()) {
+            viewModel.recordRecentSearch(uiState.searchQuery)
+        }
         when (launchMode) {
             is LaunchIntentMode.PickerMode -> {
                 SystemIntentHandler.finishPickerWithSelection(activity, media)
@@ -354,6 +367,7 @@ fun SmartGalleryApp(
     val inTrash = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH
     val inVault = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT
     val selectionMode = uiState.selectedHashes.isNotEmpty()
+    val inSearch = uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive
 
     val currentSelectableList: List<MediaFileEntity> = when {
         uiState.activeTab == GalleryTab.TIMELINE -> timelineMedia
@@ -366,6 +380,18 @@ fun SmartGalleryApp(
 
     if (selectionMode && uiState.activeViewerMedia == null) {
         BackHandler { viewModel.clearSelection() }
+    } else if (
+        inSearch &&
+        uiState.activeViewerMedia == null &&
+        !showTopMenu &&
+        !showBatchMoveSheet &&
+        !confirmBatchMoveToTrash &&
+        !confirmDeselectAll
+    ) {
+        BackHandler {
+            keyboardController?.hide()
+            viewModel.setSearchActive(false)
+        }
     }
 
     val topTitle = when {
@@ -382,8 +408,8 @@ fun SmartGalleryApp(
 
     val effectiveGlassQuality = resolveEffectiveGlassQuality(
         context = context,
-        enabled = uiState.liquidGlassEnabled,
-        requested = uiState.liquidGlassQuality
+        enabled = uiState.liquidGlass.enabled,
+        requested = uiState.liquidGlass.quality
     )
     val glassActive = effectiveGlassQuality != null &&
         uiState.activeViewerMedia == null &&
@@ -391,8 +417,9 @@ fun SmartGalleryApp(
     val backdrop = rememberLayerBackdrop()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val glassContentTop = statusBarTop + 72.dp
-    val glassContentBottom = navBarBottom + 92.dp
+    val showRecentChips = inSearch && uiState.recentSearches.isNotEmpty()
+    val glassContentTop = statusBarTop + 72.dp + if (showRecentChips) 42.dp else 0.dp
+    val glassContentBottom = navBarBottom + uiState.liquidGlass.navHeightDp.dp + uiState.liquidGlass.navBottomMarginDp.dp + 18.dp
 
     val handleSelectAllClick: () -> Unit = {
         val selectAllLimit = if (uiState.activeTab == GalleryTab.TIMELINE) 100 else null
@@ -468,7 +495,7 @@ fun SmartGalleryApp(
                             containerColor = MaterialTheme.colorScheme.surface
                         )
                     )
-                } else if (uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive) {
+                } else if (inSearch) {
                     TopAppBar(
                         title = {
                             OutlinedTextField(
@@ -477,6 +504,13 @@ fun SmartGalleryApp(
                                 placeholder = { Text("Search photos or albums") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(24.dp),
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                                keyboardActions = KeyboardActions(
+                                    onSearch = {
+                                        viewModel.recordRecentSearch(uiState.searchQuery)
+                                        keyboardController?.hide()
+                                    }
+                                ),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(end = 8.dp)
@@ -484,7 +518,12 @@ fun SmartGalleryApp(
                             )
                         },
                         navigationIcon = {
-                            IconButton(onClick = { viewModel.setSearchActive(false) }) {
+                            IconButton(
+                                onClick = {
+                                    keyboardController?.hide()
+                                    viewModel.setSearchActive(false)
+                                }
+                            ) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
                             }
                         },
@@ -702,78 +741,172 @@ fun SmartGalleryApp(
                 val effectiveTopPad = if (glassActive && launchMode !is LaunchIntentMode.PickerMode) glassContentTop else 0.dp
                 val effectiveBottomPad = if (glassActive) glassContentBottom else 12.dp
 
+                // Material 3 (non-glass) recent search chips strip right below TopAppBar
+                if (!glassActive && showRecentChips) {
+                    RecentSearchChipsStrip(
+                        recentSearches = uiState.recentSearches,
+                        onSelectQuery = { keyword ->
+                            viewModel.updateSearchQuery(keyword)
+                            viewModel.recordRecentSearch(keyword)
+                            keyboardController?.hide()
+                        },
+                        onRemoveQuery = { viewModel.removeRecentSearch(it) },
+                        onClearAll = { viewModel.clearRecentSearches() },
+                        backdrop = null,
+                        quality = null,
+                        config = uiState.liquidGlass,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    )
+                }
+
                 when (uiState.activeTab) {
                     GalleryTab.TIMELINE -> {
-                        PinchZoomMediaGrid(
-                            mediaItems = timelineMedia,
-                            columns = uiState.gridColumns,
-                            highlightedFileHash = uiState.highlightedFileHash,
-                            onColumnsChanged = { viewModel.setGridColumns(it) },
-                            onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
-                            gridState = timelineGridState,
-                            groupByDate = true,
-                            selectedHashes = uiState.selectedHashes,
-                            onSelectionChanged = { viewModel.setSelectedHashes(it) },
-                            onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
-                            topContentPadding = effectiveTopPad,
-                            bottomContentPadding = effectiveBottomPad,
-                            emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
-                            emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
-                                "Try a different filename or album name."
-                            } else {
-                                "Allow media access and tap Refresh from the menu."
-                            }
-                        )
-                    }
-
-                    GalleryTab.FOLDERS -> {
-                        val selectedFolder = uiState.selectedFolder
-                        if (selectedFolder == null) {
-                            AlbumsGrid(
-                                folders = folders,
-                                gridState = albumsGridState,
-                                onFolderClick = { viewModel.selectFolder(it.folderName) },
-                                topContentPadding = if (glassActive) effectiveTopPad + 8.dp else 12.dp,
-                                bottomContentPadding = if (glassActive) effectiveBottomPad else 12.dp
-                            )
-                        } else {
-                            BackHandler(enabled = uiState.activeViewerMedia == null && !selectionMode) {
-                                viewModel.selectFolder(null)
-                            }
+                        if (inSearch) {
                             PinchZoomMediaGrid(
-                                mediaItems = activeFolderMedia,
+                                mediaItems = timelineMedia,
                                 columns = uiState.gridColumns,
                                 highlightedFileHash = uiState.highlightedFileHash,
                                 onColumnsChanged = { viewModel.setGridColumns(it) },
-                                onMediaClick = { handleMediaClick(it, activeFolderMedia, ViewerSource.FOLDER) },
-                                gridState = folderGridState,
+                                onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
+                                gridState = timelineGridState,
+                                groupByDate = true,
                                 selectedHashes = uiState.selectedHashes,
                                 onSelectionChanged = { viewModel.setSelectedHashes(it) },
                                 onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
                                 topContentPadding = effectiveTopPad,
                                 bottomContentPadding = effectiveBottomPad,
-                                emptyTitle = "This album is empty",
-                                emptySubtitle = "Photos and videos you add to $selectedFolder will appear here."
+                                emptyTitle = if (uiState.searchQuery.isNotBlank()) "No matches found" else "No photos or videos yet",
+                                emptySubtitle = if (uiState.searchQuery.isNotBlank()) {
+                                    "Try a different filename or album name."
+                                } else {
+                                    "Type a keyword or pick a recent search above."
+                                }
                             )
+                        } else {
+                            val pullState = rememberPullToRefreshState()
+                            PullToRefreshBox(
+                                isRefreshing = uiState.isPullRefreshing,
+                                onRefresh = { viewModel.syncMediaStore(fromUserPull = true) },
+                                state = pullState,
+                                indicator = {
+                                    PullToRefreshDefaults.Indicator(
+                                        state = pullState,
+                                        isRefreshing = uiState.isPullRefreshing,
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = effectiveTopPad + 6.dp)
+                                    )
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            ) {
+                                PinchZoomMediaGrid(
+                                    mediaItems = timelineMedia,
+                                    columns = uiState.gridColumns,
+                                    highlightedFileHash = uiState.highlightedFileHash,
+                                    onColumnsChanged = { viewModel.setGridColumns(it) },
+                                    onMediaClick = { handleMediaClick(it, timelineMedia, ViewerSource.TIMELINE) },
+                                    gridState = timelineGridState,
+                                    groupByDate = true,
+                                    selectedHashes = uiState.selectedHashes,
+                                    onSelectionChanged = { viewModel.setSelectedHashes(it) },
+                                    onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
+                                    topContentPadding = effectiveTopPad,
+                                    bottomContentPadding = effectiveBottomPad,
+                                    emptyTitle = "No photos or videos yet",
+                                    emptySubtitle = "Allow media access and pull down to refresh."
+                                )
+                            }
+                        }
+                    }
+
+                    GalleryTab.FOLDERS -> {
+                        val selectedFolder = uiState.selectedFolder
+                        val pullState = rememberPullToRefreshState()
+                        PullToRefreshBox(
+                            isRefreshing = uiState.isPullRefreshing,
+                            onRefresh = { viewModel.syncMediaStore(fromUserPull = true) },
+                            state = pullState,
+                            indicator = {
+                                PullToRefreshDefaults.Indicator(
+                                    state = pullState,
+                                    isRefreshing = uiState.isPullRefreshing,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = effectiveTopPad + 6.dp)
+                                )
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            if (selectedFolder == null) {
+                                AlbumsGrid(
+                                    folders = folders,
+                                    gridState = albumsGridState,
+                                    onFolderClick = { viewModel.selectFolder(it.folderName) },
+                                    topContentPadding = if (glassActive) effectiveTopPad + 8.dp else 12.dp,
+                                    bottomContentPadding = if (glassActive) effectiveBottomPad else 12.dp
+                                )
+                            } else {
+                                BackHandler(enabled = uiState.activeViewerMedia == null && !selectionMode) {
+                                    viewModel.selectFolder(null)
+                                }
+                                PinchZoomMediaGrid(
+                                    mediaItems = activeFolderMedia,
+                                    columns = uiState.gridColumns,
+                                    highlightedFileHash = uiState.highlightedFileHash,
+                                    onColumnsChanged = { viewModel.setGridColumns(it) },
+                                    onMediaClick = { handleMediaClick(it, activeFolderMedia, ViewerSource.FOLDER) },
+                                    gridState = folderGridState,
+                                    selectedHashes = uiState.selectedHashes,
+                                    onSelectionChanged = { viewModel.setSelectedHashes(it) },
+                                    onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
+                                    topContentPadding = effectiveTopPad,
+                                    bottomContentPadding = effectiveBottomPad,
+                                    emptyTitle = "This album is empty",
+                                    emptySubtitle = "Photos and videos you add to $selectedFolder will appear here."
+                                )
+                            }
                         }
                     }
 
                     GalleryTab.FAVORITES -> {
-                        PinchZoomMediaGrid(
-                            mediaItems = favoriteMedia,
-                            columns = uiState.gridColumns,
-                            highlightedFileHash = uiState.highlightedFileHash,
-                            onColumnsChanged = { viewModel.setGridColumns(it) },
-                            onMediaClick = { handleMediaClick(it, favoriteMedia, ViewerSource.FAVORITES) },
-                            gridState = favoritesGridState,
-                            selectedHashes = uiState.selectedHashes,
-                            onSelectionChanged = { viewModel.setSelectedHashes(it) },
-                            onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
-                            topContentPadding = effectiveTopPad,
-                            bottomContentPadding = effectiveBottomPad,
-                            emptyTitle = "No favorites yet",
-                            emptySubtitle = "Tap the heart icon while viewing a photo to save it here."
-                        )
+                        val pullState = rememberPullToRefreshState()
+                        PullToRefreshBox(
+                            isRefreshing = uiState.isPullRefreshing,
+                            onRefresh = { viewModel.syncMediaStore(fromUserPull = true) },
+                            state = pullState,
+                            indicator = {
+                                PullToRefreshDefaults.Indicator(
+                                    state = pullState,
+                                    isRefreshing = uiState.isPullRefreshing,
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .align(Alignment.TopCenter)
+                                        .padding(top = effectiveTopPad + 6.dp)
+                                )
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            PinchZoomMediaGrid(
+                                mediaItems = favoriteMedia,
+                                columns = uiState.gridColumns,
+                                highlightedFileHash = uiState.highlightedFileHash,
+                                onColumnsChanged = { viewModel.setGridColumns(it) },
+                                onMediaClick = { handleMediaClick(it, favoriteMedia, ViewerSource.FAVORITES) },
+                                gridState = favoritesGridState,
+                                selectedHashes = uiState.selectedHashes,
+                                onSelectionChanged = { viewModel.setSelectedHashes(it) },
+                                onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
+                                topContentPadding = effectiveTopPad,
+                                bottomContentPadding = effectiveBottomPad,
+                                emptyTitle = "No favorites yet",
+                                emptySubtitle = "Tap the heart icon while viewing a photo to save it here."
+                            )
+                        }
                     }
 
                     GalleryTab.LIBRARY -> {
@@ -856,14 +989,13 @@ fun SmartGalleryApp(
                                 SettingsContent(
                                     autoLockVaultOnMinimize = uiState.autoLockVaultOnMinimize,
                                     defaultGridColumns = uiState.gridColumns,
-                                    liquidGlassEnabled = uiState.liquidGlassEnabled,
-                                    liquidGlassQuality = uiState.liquidGlassQuality,
+                                    liquidGlass = uiState.liquidGlass,
                                     hasAllFiles = hasAllFiles,
                                     hasManageMedia = hasManageMedia,
                                     onAutoLockChanged = { viewModel.setAutoLockVaultOnMinimize(it) },
                                     onDefaultColumnsChanged = { viewModel.setGridColumns(it, persistDefault = true) },
-                                    onLiquidGlassEnabledChanged = { viewModel.setLiquidGlassEnabled(it) },
-                                    onLiquidGlassQualityChanged = { viewModel.setLiquidGlassQuality(it) },
+                                    onLiquidGlassChanged = { cfg, persist -> viewModel.updateLiquidGlassConfig(cfg, persist) },
+                                    onResetLiquidGlass = { viewModel.resetLiquidGlassDefaults() },
                                     onRequestAllFiles = { SystemIntentHandler.requestManageExternalStorage(context) },
                                     onRequestManageMedia = { SystemIntentHandler.requestManageMediaPermission(context) },
                                     onOpenStorage = { viewModel.openLibrarySection(LibrarySection.STORAGE) }
@@ -875,27 +1007,57 @@ fun SmartGalleryApp(
             }
         }
 
-        // Floating Liquid Glass chrome (strictly top bar, bottom bar/selection bar & overflow menu)
-        if (glassActive && effectiveGlassQuality != null) {
-            LiquidGlassTopBarPill(
-                backdrop = backdrop,
-                quality = effectiveGlassQuality,
-                title = topTitle,
-                selectionMode = selectionMode,
-                selectedCount = uiState.selectedHashes.size,
-                isSearchActive = uiState.activeTab == GalleryTab.TIMELINE && uiState.isSearchActive,
-                searchQuery = uiState.searchQuery,
-                showBack = inFolderDetail,
-                showSearchButton = uiState.activeTab == GalleryTab.TIMELINE,
-                onBack = { viewModel.selectFolder(null) },
-                onClearSelection = { viewModel.clearSelection() },
-                onSelectAll = handleSelectAllClick,
-                onOpenSearch = { viewModel.setSearchActive(true) },
-                onCloseSearch = { viewModel.setSearchActive(false) },
-                onSearchQueryChange = { viewModel.updateSearchQuery(it) },
-                onOpenMenu = { showTopMenu = true },
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
+        // Floating Liquid Glass chrome (strictly top bar, search chips, bottom bar/selection bar & overflow menu)
+        if (glassActive) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+            ) {
+                LiquidGlassTopBarPill(
+                    backdrop = backdrop,
+                    quality = effectiveGlassQuality,
+                    config = uiState.liquidGlass,
+                    title = topTitle,
+                    selectionMode = selectionMode,
+                    selectedCount = uiState.selectedHashes.size,
+                    isSearchActive = inSearch,
+                    searchQuery = uiState.searchQuery,
+                    showBack = inFolderDetail,
+                    showSearchButton = uiState.activeTab == GalleryTab.TIMELINE,
+                    onBack = { viewModel.selectFolder(null) },
+                    onClearSelection = { viewModel.clearSelection() },
+                    onSelectAll = handleSelectAllClick,
+                    onOpenSearch = { viewModel.setSearchActive(true) },
+                    onCloseSearch = {
+                        keyboardController?.hide()
+                        viewModel.setSearchActive(false)
+                    },
+                    onSearchQueryChange = { viewModel.updateSearchQuery(it) },
+                    onSubmitSearch = { query ->
+                        viewModel.recordRecentSearch(query)
+                        keyboardController?.hide()
+                    },
+                    onOpenMenu = { showTopMenu = true }
+                )
+
+                if (showRecentChips) {
+                    RecentSearchChipsStrip(
+                        recentSearches = uiState.recentSearches,
+                        onSelectQuery = { keyword ->
+                            viewModel.updateSearchQuery(keyword)
+                            viewModel.recordRecentSearch(keyword)
+                            keyboardController?.hide()
+                        },
+                        onRemoveQuery = { viewModel.removeRecentSearch(it) },
+                        onClearAll = { viewModel.clearRecentSearches() },
+                        backdrop = backdrop,
+                        quality = effectiveGlassQuality,
+                        config = uiState.liquidGlass,
+                        modifier = Modifier.padding(top = 2.dp)
+                    )
+                }
+            }
 
             if (selectionMode) {
                 val selectedItems = remember(currentSelectableList, uiState.selectedHashes) {
@@ -905,6 +1067,7 @@ fun SmartGalleryApp(
                 LiquidGlassSelectionActionPill(
                     backdrop = backdrop,
                     quality = effectiveGlassQuality,
+                    config = uiState.liquidGlass,
                     allFavorited = allFav,
                     onShare = { SystemIntentHandler.shareMultipleMedia(context, selectedItems) },
                     onToggleFavorite = { viewModel.favoriteSelected(!allFav) },
@@ -920,11 +1083,17 @@ fun SmartGalleryApp(
                 LiquidGlassBottomNavPill(
                     backdrop = backdrop,
                     quality = effectiveGlassQuality,
+                    config = uiState.liquidGlass,
                     activeTab = uiState.activeTab,
-                    onTimelineClick = handleTimelineTabClick,
-                    onFoldersClick = handleFoldersTabClick,
-                    onFavoritesClick = handleFavoritesTabClick,
-                    onLibraryClick = handleLibraryTabClick,
+                    onTabSelected = { tab -> viewModel.selectTab(tab) },
+                    onTabReselected = { tab ->
+                        when (tab) {
+                            GalleryTab.TIMELINE -> handleTimelineTabClick()
+                            GalleryTab.FOLDERS -> handleFoldersTabClick()
+                            GalleryTab.FAVORITES -> handleFavoritesTabClick()
+                            GalleryTab.LIBRARY -> handleLibraryTabClick()
+                        }
+                    },
                     modifier = Modifier.align(Alignment.BottomCenter)
                 )
             }
@@ -933,9 +1102,10 @@ fun SmartGalleryApp(
                 visible = showTopMenu,
                 backdrop = backdrop,
                 quality = effectiveGlassQuality,
+                config = uiState.liquidGlass,
                 currentGridColumns = uiState.gridColumns,
                 onDismiss = { showTopMenu = false },
-                onRefresh = { viewModel.syncMediaStore() },
+                onRefresh = { viewModel.syncMediaStore(fromUserPull = true) },
                 onOpenSettings = { viewModel.openLibrarySection(LibrarySection.SETTINGS) },
                 onSelectColumns = { viewModel.setGridColumns(it, persistDefault = true) }
             )
@@ -994,24 +1164,36 @@ fun SmartGalleryApp(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(start = 20.dp, end = 20.dp, bottom = if (glassActive) 96.dp else 92.dp)
+                .padding(
+                    start = 20.dp,
+                    end = 20.dp,
+                    bottom = if (glassActive) {
+                        uiState.liquidGlass.navHeightDp.dp + uiState.liquidGlass.navBottomMarginDp.dp + 18.dp
+                    } else {
+                        92.dp
+                    }
+                )
         ) {
-            if (glassActive && effectiveGlassQuality != null) {
+            if (glassActive) {
                 LiquidGlassContainer(
                     shape = RoundedCornerShape(24.dp),
                     backdrop = backdrop,
                     quality = effectiveGlassQuality,
-                    tintColor = Color(0xFF18181E).copy(alpha = 0.68f),
-                    blurRadius = 12.dp,
+                    config = uiState.liquidGlass,
+                    extraTintOpacity = 0.16f,
                     refractionHeight = 12.dp,
-                    refractionAmount = 16.dp,
+                    refractionAmount = 18.dp,
                     shadowRadius = 14.dp,
                     modifier = Modifier.clickable { viewModel.clearStatusBanner() }
                 ) {
                     Text(
                         text = lastStatusMessage,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = if (com.smartgallery.ui.components.isLightGlassSurface(uiState.liquidGlass, extraOpacity = 0.16f)) {
+                            Color(0xFF0F172A)
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
                     )
                 }
@@ -1035,7 +1217,7 @@ fun SmartGalleryApp(
         }
 
         // In-window Liquid Glass overlays so dialogs/sheets genuinely refract the gallery behind them
-        if (glassActive && effectiveGlassQuality != null) {
+        if (glassActive) {
             if (showBatchMoveSheet) {
                 val realDestinations = folders.map { it.folderName }
                     .distinct()
@@ -1044,6 +1226,7 @@ fun SmartGalleryApp(
                 LiquidGlassMoveSheet(
                     backdrop = backdrop,
                     quality = effectiveGlassQuality,
+                    config = uiState.liquidGlass,
                     selectedCount = uiState.selectedHashes.size,
                     folderInput = batchMoveFolderInput,
                     destinations = realDestinations,
@@ -1065,6 +1248,7 @@ fun SmartGalleryApp(
                 LiquidGlassConfirmDialog(
                     backdrop = backdrop,
                     quality = effectiveGlassQuality,
+                    config = uiState.liquidGlass,
                     title = "Move to Trash?",
                     message = "Move $count selected item${if (count == 1) "" else "s"} to Trash? You can restore within 30 days from Library → Trash.",
                     confirmLabel = "Move to Trash",
@@ -1081,6 +1265,7 @@ fun SmartGalleryApp(
                 LiquidGlassConfirmDialog(
                     backdrop = backdrop,
                     quality = effectiveGlassQuality,
+                    config = uiState.liquidGlass,
                     title = "Deselect all?",
                     message = "This will deselect $count selected item${if (count == 1) "" else "s"}.",
                     confirmLabel = "Deselect",
@@ -1788,23 +1973,17 @@ private fun StorageProfilingContent(
 private fun SettingsContent(
     autoLockVaultOnMinimize: Boolean,
     defaultGridColumns: Int,
-    liquidGlassEnabled: Boolean,
-    liquidGlassQuality: LiquidGlassQuality,
+    liquidGlass: LiquidGlassConfig,
     hasAllFiles: Boolean,
     hasManageMedia: Boolean,
     onAutoLockChanged: (Boolean) -> Unit,
     onDefaultColumnsChanged: (Int) -> Unit,
-    onLiquidGlassEnabledChanged: (Boolean) -> Unit,
-    onLiquidGlassQualityChanged: (LiquidGlassQuality) -> Unit,
+    onLiquidGlassChanged: (LiquidGlassConfig, Boolean) -> Unit,
+    onResetLiquidGlass: () -> Unit,
     onRequestAllFiles: () -> Unit,
     onRequestManageMedia: () -> Unit,
     onOpenStorage: () -> Unit
 ) {
-    val context = LocalContext.current
-    val supportsShaderRefraction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val powerSaverActive = remember(context, liquidGlassEnabled, liquidGlassQuality) {
-        context.getSystemService(android.os.PowerManager::class.java)?.isPowerSaveMode == true
-    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -1860,83 +2039,29 @@ private fun SettingsContent(
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "Default grid columns",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(2, 3, 4, 5).forEach { cols ->
-                            FilterChip(
-                                selected = defaultGridColumns == cols,
-                                onClick = { onDefaultColumnsChanged(cols) },
-                                label = { Text("$cols") }
-                            )
-                        }
-                    }
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.28f))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                        Text(
-                            text = "Liquid Glass",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = when {
-                                !liquidGlassEnabled -> "Off — pure Material 3 (zero extra GPU cost)"
-                                !supportsShaderRefraction -> "Android 12 frosted blur fallback on floating bars & menus"
-                                powerSaverActive -> "Stepped down to Reduced while Power Saver is on"
-                                else -> "Refracting glass on floating bars, menus, sheets & dialogs only"
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = liquidGlassEnabled,
-                        onCheckedChange = onLiquidGlassEnabledChanged
-                    )
-                }
-
-                if (liquidGlassEnabled && supportsShaderRefraction) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = "Glass quality",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            LiquidGlassQuality.entries.forEach { tier ->
-                                FilterChip(
-                                    selected = liquidGlassQuality == tier,
-                                    onClick = { onLiquidGlassQualityChanged(tier) },
-                                    label = { Text(tier.label) }
-                                )
-                            }
-                        }
-                        Text(
-                            text = when (liquidGlassQuality) {
-                                LiquidGlassQuality.REDUCED -> "Blur + rim highlight only (lowest GPU usage)."
-                                LiquidGlassQuality.BALANCED -> "Single-tap lens refraction + specular rim (best for 90/120 Hz)."
-                                LiquidGlassQuality.HIGH -> "Full spectral dispersion + depth lens (higher GPU load)."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f)
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Default grid columns",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(2, 3, 4, 5).forEach { cols ->
+                        FilterChip(
+                            selected = defaultGridColumns == cols,
+                            onClick = { onDefaultColumnsChanged(cols) },
+                            label = { Text("$cols") }
                         )
                     }
                 }
             }
         }
+
+        LiquidGlassStudioCard(
+            config = liquidGlass,
+            onConfigChange = onLiquidGlassChanged,
+            onReset = onResetLiquidGlass
+        )
 
         Text(
             text = "Storage",

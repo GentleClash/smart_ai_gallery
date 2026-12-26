@@ -21,7 +21,9 @@ import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.IndexStatusBitmask
 import com.smartgallery.data.local.entity.MediaFileEntity
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -32,6 +34,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,6 +42,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class GalleryRepository(
     private val context: Context,
@@ -56,7 +60,15 @@ class GalleryRepository(
         const val SCAN_FLOW_THROTTLE_MS = 1000L
         const val HASH_SCRATCH_BUFFER_BYTES = 128 * 1024 + Long.SIZE_BYTES
         const val MOTION_SCRATCH_BYTES = 64 * 1024
+        const val MAX_CACHED_SEARCH_QUERIES = 5
+        const val MAX_CACHED_SEARCH_ROWS = 1000
+        val SEARCH_INITIAL_EMIT = Any()
     }
+
+    private data class CachedSearchEntry(
+        val mutationVersion: Long,
+        val rows: List<MediaFileEntity>
+    )
 
     private data class ScannedCursorEntry(
         val mediaStoreId: Long,
@@ -86,9 +98,20 @@ class GalleryRepository(
         val isMotionPhoto: Boolean
     )
 
+    private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val scanMutex = Mutex()
     private val isScanActive = MutableStateFlow(false)
     private val scanCompletedSignal = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
+    private val mediaMutationVersion = AtomicLong(0L)
+    private val searchResultCache = object : LinkedHashMap<String, CachedSearchEntry>(
+        MAX_CACHED_SEARCH_QUERIES,
+        0.75f,
+        true
+    ) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSearchEntry>?): Boolean {
+            return size > MAX_CACHED_SEARCH_QUERIES
+        }
+    }
 
     private val mediaTableInvalidation: Flow<Any> =
         merge(
@@ -96,11 +119,26 @@ class GalleryRepository(
             scanCompletedSignal
         ).conflate()
 
-    private val mediaAndTagsInvalidation: Flow<Any> =
+    private val mediaAndTagsMutations: Flow<Any> =
         merge(
-            database.invalidationTracker.createFlow("media_files", "media_tags", emitInitialState = true),
+            database.invalidationTracker.createFlow("media_files", "media_tags", emitInitialState = false),
             scanCompletedSignal
         ).conflate()
+
+    init {
+        repositoryScope.launch {
+            mediaAndTagsMutations.collect {
+                invalidateSearchCache()
+            }
+        }
+    }
+
+    private fun invalidateSearchCache() {
+        mediaMutationVersion.incrementAndGet()
+        synchronized(searchResultCache) {
+            searchResultCache.clear()
+        }
+    }
 
     val timelineMedia: Flow<List<MediaFileEntity>> = observeKeysetChunked(
         invalidationFlow = mediaTableInvalidation,
@@ -140,11 +178,52 @@ class GalleryRepository(
         nextPage = { last -> dao.getFolderMediaAfter(folderName, last.dateModified, last.fileHash, DB_PAGE_SIZE) }
     )
 
-    fun searchPublicMedia(query: String): Flow<List<MediaFileEntity>> = observeKeysetChunked(
-        invalidationFlow = mediaAndTagsInvalidation,
-        firstPage = { dao.searchPublicMediaFirstPage(query, DB_PAGE_SIZE) },
-        nextPage = { last -> dao.searchPublicMediaAfter(query, last.dateModified, last.fileHash, DB_PAGE_SIZE) }
-    )
+    /**
+     * Searches public media with a bounded 5-query LRU in-memory result cache (capped at 1,000 rows
+     * per query). Any write to `media_files` or `media_tags`, or scan completion, immediately
+     * invalidates the cache so stale results are never shown.
+     */
+    fun searchPublicMedia(query: String): Flow<List<MediaFileEntity>> {
+        val trimmed = query.trim()
+        val cacheKey = trimmed.lowercase(Locale.US)
+        var lastReadAtMs = 0L
+        return mediaAndTagsMutations
+            .onStart { emit(SEARCH_INITIAL_EMIT) }
+            .map { trigger ->
+                if (trigger !== SEARCH_INITIAL_EMIT) {
+                    invalidateSearchCache()
+                    if (isScanActive.value && lastReadAtMs > 0L && trigger !is Unit) {
+                        val elapsed = System.currentTimeMillis() - lastReadAtMs
+                        if (elapsed < SCAN_FLOW_THROTTLE_MS) {
+                            delay(SCAN_FLOW_THROTTLE_MS - elapsed)
+                        }
+                    }
+                } else {
+                    val versionNow = mediaMutationVersion.get()
+                    val cached = synchronized(searchResultCache) {
+                        searchResultCache[cacheKey]?.takeIf { it.mutationVersion == versionNow }
+                    }
+                    if (cached != null) {
+                        lastReadAtMs = System.currentTimeMillis()
+                        return@map cached.rows
+                    }
+                }
+
+                val versionBefore = mediaMutationVersion.get()
+                val rows = loadAllKeysetChunked(
+                    firstPage = { dao.searchPublicMediaFirstPage(trimmed, DB_PAGE_SIZE) },
+                    nextPage = { last -> dao.searchPublicMediaAfter(trimmed, last.dateModified, last.fileHash, DB_PAGE_SIZE) }
+                )
+                if (rows.size <= MAX_CACHED_SEARCH_ROWS && mediaMutationVersion.get() == versionBefore) {
+                    synchronized(searchResultCache) {
+                        searchResultCache[cacheKey] = CachedSearchEntry(versionBefore, rows)
+                    }
+                }
+                lastReadAtMs = System.currentTimeMillis()
+                rows
+            }
+            .flowOn(Dispatchers.IO)
+    }
 
     /**
      * Reads all rows in CursorWindow-safe 400-row chunks using O(N) keyset pagination inside a
@@ -166,20 +245,25 @@ class GalleryRepository(
                         delay(SCAN_FLOW_THROTTLE_MS - elapsed)
                     }
                 }
-                val rows = database.withTransaction {
-                    val all = ArrayList<MediaFileEntity>(DB_PAGE_SIZE)
-                    var page = firstPage()
-                    while (page.isNotEmpty()) {
-                        all.addAll(page)
-                        if (page.size < DB_PAGE_SIZE) break
-                        page = nextPage(page.last())
-                    }
-                    all
-                }
+                val rows = loadAllKeysetChunked(firstPage, nextPage)
                 lastReadAtMs = System.currentTimeMillis()
                 rows
             }
             .flowOn(Dispatchers.IO)
+    }
+
+    private suspend fun loadAllKeysetChunked(
+        firstPage: suspend () -> List<MediaFileEntity>,
+        nextPage: suspend (last: MediaFileEntity) -> List<MediaFileEntity>
+    ): List<MediaFileEntity> = database.withTransaction {
+        val all = ArrayList<MediaFileEntity>(DB_PAGE_SIZE)
+        var page = firstPage()
+        while (page.isNotEmpty()) {
+            all.addAll(page)
+            if (page.size < DB_PAGE_SIZE) break
+            page = nextPage(page.last())
+        }
+        all
     }
 
     /**

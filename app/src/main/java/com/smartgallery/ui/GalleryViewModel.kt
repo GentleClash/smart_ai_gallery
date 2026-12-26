@@ -5,7 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.smartgallery.core.security.VaultAuthManager
 import com.smartgallery.core.settings.AppPreferences
-import com.smartgallery.core.settings.LiquidGlassQuality
+import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.storage.StorageBucketId
 import com.smartgallery.core.storage.StorageProfileSummary
 import com.smartgallery.core.storage.StorageProfiler
@@ -55,12 +55,12 @@ data class GalleryUiState(
     val librarySection: LibrarySection = LibrarySection.HOME,
     val gridColumns: Int = 3,
     val autoLockVaultOnMinimize: Boolean = true,
-    val liquidGlassEnabled: Boolean = true,
-    val liquidGlassQuality: LiquidGlassQuality = LiquidGlassQuality.BALANCED,
+    val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
     val selectedFolder: String? = null,
     val highlightedFileHash: String? = null,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
+    val recentSearches: List<String> = emptyList(),
     val activeViewerMedia: MediaFileEntity? = null,
     val activeViewerSource: ViewerSource? = null,
     val activeViewerList: List<MediaFileEntity> = emptyList(),
@@ -70,6 +70,7 @@ data class GalleryUiState(
     val isCustomPinConfigured: Boolean = false,
     val vaultPinError: String? = null,
     val isScanning: Boolean = false,
+    val isPullRefreshing: Boolean = false,
     val permissionPromptRequested: Boolean = false,
     val storageProfile: StorageProfileSummary = StorageProfileSummary(),
     val statusBannerMessage: String? = null
@@ -148,8 +149,8 @@ class GalleryViewModel(
                     it.copy(
                         autoLockVaultOnMinimize = prefs.autoLockVaultOnMinimize,
                         gridColumns = prefs.defaultGridColumns,
-                        liquidGlassEnabled = prefs.liquidGlassEnabled,
-                        liquidGlassQuality = prefs.liquidGlassQuality
+                        liquidGlass = prefs.liquidGlass,
+                        recentSearches = prefs.recentSearches
                     )
                 }
             }
@@ -165,7 +166,8 @@ class GalleryViewModel(
                 selectedFolder = if (tab != GalleryTab.FOLDERS) null else it.selectedFolder,
                 highlightedFileHash = null,
                 selectedHashes = emptySet(),
-                isSearchActive = if (tab != GalleryTab.TIMELINE) false else it.isSearchActive
+                isSearchActive = if (tab != GalleryTab.TIMELINE) false else it.isSearchActive,
+                searchQuery = if (tab != GalleryTab.TIMELINE) "" else it.searchQuery
             )
         }
     }
@@ -206,18 +208,41 @@ class GalleryViewModel(
         viewModelScope.launch { appPreferences.setAutoLockVaultOnMinimize(enabled) }
     }
 
-    fun setLiquidGlassEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(liquidGlassEnabled = enabled) }
-        viewModelScope.launch { appPreferences.setLiquidGlassEnabled(enabled) }
+    fun updateLiquidGlassConfig(config: LiquidGlassConfig, persist: Boolean = true) {
+        val normalized = config.normalized()
+        _uiState.update { it.copy(liquidGlass = normalized) }
+        if (persist) {
+            viewModelScope.launch { appPreferences.saveLiquidGlassConfig(normalized) }
+        }
     }
 
-    fun setLiquidGlassQuality(quality: LiquidGlassQuality) {
-        _uiState.update { it.copy(liquidGlassQuality = quality) }
-        viewModelScope.launch { appPreferences.setLiquidGlassQuality(quality) }
+    fun resetLiquidGlassDefaults() {
+        updateLiquidGlassConfig(LiquidGlassConfig(), persist = true)
     }
 
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun recordRecentSearch(query: String) {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        val updated = (listOf(trimmed) + _uiState.value.recentSearches.filterNot {
+            it.equals(trimmed, ignoreCase = true)
+        }).take(AppPreferences.MAX_RECENT_SEARCHES)
+        _uiState.update { it.copy(recentSearches = updated) }
+        viewModelScope.launch { appPreferences.setRecentSearches(updated) }
+    }
+
+    fun removeRecentSearch(query: String) {
+        val updated = _uiState.value.recentSearches.filterNot { it.equals(query, ignoreCase = true) }
+        _uiState.update { it.copy(recentSearches = updated) }
+        viewModelScope.launch { appPreferences.setRecentSearches(updated) }
+    }
+
+    fun clearRecentSearches() {
+        _uiState.update { it.copy(recentSearches = emptyList()) }
+        viewModelScope.launch { appPreferences.setRecentSearches(emptyList()) }
     }
 
     fun selectFolder(folderName: String?) {
@@ -822,21 +847,41 @@ class GalleryViewModel(
         }
     }
 
-    fun syncMediaStore() {
-        if (_uiState.value.isScanning) return
+    fun syncMediaStore(fromUserPull: Boolean = false) {
+        if (_uiState.value.isScanning) {
+            if (fromUserPull) {
+                viewModelScope.launch {
+                    _uiState.update { it.copy(isPullRefreshing = true) }
+                    delay(420L)
+                    _uiState.update { it.copy(isPullRefreshing = false) }
+                }
+            }
+            return
+        }
         synchronized(pendingPruneHashes) {
             checkedMissingHashes.clear()
         }
         viewModelScope.launch {
-            _uiState.update { it.copy(isScanning = true) }
+            val startedAt = System.currentTimeMillis()
+            _uiState.update {
+                it.copy(
+                    isScanning = true,
+                    isPullRefreshing = fromUserPull
+                )
+            }
             val added = repository.scanAndSyncMediaStore()
+            if (fromUserPull) {
+                val elapsed = System.currentTimeMillis() - startedAt
+                if (elapsed < 420L) delay(420L - elapsed)
+            }
             _uiState.update {
                 it.copy(
                     isScanning = false,
-                    statusBannerMessage = if (added > 0) {
-                        "Added $added new item${if (added == 1) "" else "s"}"
-                    } else {
-                        it.statusBannerMessage
+                    isPullRefreshing = false,
+                    statusBannerMessage = when {
+                        added > 0 -> "Added $added new item${if (added == 1) "" else "s"}"
+                        fromUserPull -> "Library is up to date"
+                        else -> it.statusBannerMessage
                     }
                 )
             }

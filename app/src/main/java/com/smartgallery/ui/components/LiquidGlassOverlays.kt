@@ -2,6 +2,7 @@ package com.smartgallery.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,6 +12,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -30,6 +32,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -38,24 +42,21 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material.icons.outlined.Folder
-import androidx.compose.material.icons.outlined.PhotoLibrary
-import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -69,15 +70,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
+import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.settings.LiquidGlassQuality
-import com.smartgallery.ui.GalleryTab
 
-private val GlassDarkTint = Color(0xFF141418).copy(alpha = 0.56f)
-private val GlassSheetTint = Color(0xFF16161B).copy(alpha = 0.72f)
-private val GlassActivePill = Color(0xFF93C5FD).copy(alpha = 0.24f)
+private val GlassActivePill = Color(0xFF93C5FD).copy(alpha = 0.28f)
+private const val SHEET_EXTRA_TINT_OPACITY = 0.24f
 
 /**
  * Floating Liquid Glass top navigation / toolbar / search pill.
@@ -87,6 +88,7 @@ private val GlassActivePill = Color(0xFF93C5FD).copy(alpha = 0.24f)
 fun LiquidGlassTopBarPill(
     backdrop: Backdrop,
     quality: LiquidGlassQuality,
+    config: LiquidGlassConfig,
     title: String,
     selectionMode: Boolean,
     selectedCount: Int,
@@ -100,18 +102,22 @@ fun LiquidGlassTopBarPill(
     onOpenSearch: () -> Unit,
     onCloseSearch: () -> Unit,
     onSearchQueryChange: (String) -> Unit,
+    onSubmitSearch: (String) -> Unit,
     onOpenMenu: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val useDarkFg = isLightGlassSurface(config)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
+    val mutedFgColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+
     LiquidGlassContainer(
-        shape = RoundedCornerShape(29.dp),
+        shape = RoundedCornerShape(percent = if (config.navCornerRound) 50 else 30),
         backdrop = backdrop,
         quality = quality,
-        tintColor = GlassDarkTint,
-        blurRadius = 12.dp,
-        refractionHeight = 14.dp,
-        refractionAmount = 20.dp,
-        shadowRadius = 16.dp,
+        config = config,
+        refractionHeight = 16.dp,
+        refractionAmount = 26.dp,
+        shadowRadius = 18.dp,
         modifier = modifier
             .statusBarsPadding()
             .padding(horizontal = 12.dp, vertical = 8.dp)
@@ -127,18 +133,18 @@ fun LiquidGlassTopBarPill(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onClearSelection) {
-                        Icon(Icons.Default.Close, contentDescription = "Clear selection", tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.Close, contentDescription = "Clear selection", tint = fgColor)
                     }
                     Text(
                         text = "$selectedCount selected",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = fgColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     IconButton(onClick = onSelectAll) {
-                        Icon(Icons.Default.SelectAll, contentDescription = "Select all", tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.SelectAll, contentDescription = "Select all", tint = fgColor)
                     }
                 }
             }
@@ -151,7 +157,7 @@ fun LiquidGlassTopBarPill(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(onClick = onCloseSearch) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search", tint = fgColor)
                     }
                     Box(
                         modifier = Modifier
@@ -163,17 +169,17 @@ fun LiquidGlassTopBarPill(
                             Text(
                                 text = "Search photos or albums",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = mutedFgColor
                             )
                         }
                         BasicTextField(
                             value = searchQuery,
                             onValueChange = onSearchQueryChange,
                             singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                color = MaterialTheme.colorScheme.onSurface
-                            ),
+                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = fgColor),
                             cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { onSubmitSearch(searchQuery) }),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("timeline_search_input")
@@ -181,7 +187,7 @@ fun LiquidGlassTopBarPill(
                     }
                     if (searchQuery.isNotEmpty()) {
                         IconButton(onClick = { onSearchQueryChange("") }) {
-                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = MaterialTheme.colorScheme.onSurface)
+                            Icon(Icons.Default.Close, contentDescription = "Clear", tint = fgColor)
                         }
                     }
                 }
@@ -196,24 +202,24 @@ fun LiquidGlassTopBarPill(
                 ) {
                     if (showBack) {
                         IconButton(onClick = onBack) {
-                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = MaterialTheme.colorScheme.onSurface)
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = fgColor)
                         }
                     }
                     Text(
                         text = title,
                         style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = fgColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     if (showSearchButton) {
                         IconButton(onClick = onOpenSearch) {
-                            Icon(Icons.Default.Search, contentDescription = "Search", tint = MaterialTheme.colorScheme.onSurface)
+                            Icon(Icons.Default.Search, contentDescription = "Search", tint = fgColor)
                         }
                     }
                     IconButton(onClick = onOpenMenu) {
-                        Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = MaterialTheme.colorScheme.onSurface)
+                        Icon(Icons.Default.MoreVert, contentDescription = "Menu", tint = fgColor)
                     }
                 }
             }
@@ -222,87 +228,163 @@ fun LiquidGlassTopBarPill(
 }
 
 /**
- * Floating Liquid Glass bottom navigation capsule.
- * Only 1 glass layer wraps the entire bar (never 1 per tab item).
+ * Compact horizontal recent search keywords strip (max 5 cached keywords).
+ * Uses Liquid Glass pills when active, or standard Material 3 chips otherwise.
  */
 @Composable
-fun LiquidGlassBottomNavPill(
-    backdrop: Backdrop,
-    quality: LiquidGlassQuality,
-    activeTab: GalleryTab,
-    onTimelineClick: () -> Unit,
-    onFoldersClick: () -> Unit,
-    onFavoritesClick: () -> Unit,
-    onLibraryClick: () -> Unit,
+fun RecentSearchChipsStrip(
+    recentSearches: List<String>,
+    onSelectQuery: (String) -> Unit,
+    onRemoveQuery: (String) -> Unit,
+    onClearAll: () -> Unit,
+    backdrop: Backdrop?,
+    quality: LiquidGlassQuality?,
+    config: LiquidGlassConfig,
     modifier: Modifier = Modifier
 ) {
+    if (recentSearches.isEmpty()) return
+    val useGlass = backdrop != null && quality != null
+    val useDarkFg = useGlass && isLightGlassSurface(config, extraOpacity = 0.08f)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        recentSearches.forEach { keyword ->
+            if (useGlass) {
+                LiquidGlassContainer(
+                    shape = CircleShape,
+                    backdrop = backdrop,
+                    quality = quality,
+                    config = config,
+                    extraTintOpacity = 0.08f,
+                    refractionHeight = 10.dp,
+                    refractionAmount = 14.dp,
+                    shadowRadius = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .clickable { onSelectQuery(keyword) }
+                            .padding(start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.History,
+                            contentDescription = null,
+                            tint = mutedColor,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = keyword,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = fgColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Remove $keyword",
+                            tint = mutedColor,
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clip(CircleShape)
+                                .clickable { onRemoveQuery(keyword) }
+                        )
+                    }
+                }
+            } else {
+                InputChip(
+                    selected = false,
+                    onClick = { onSelectQuery(keyword) },
+                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(15.dp)) },
+                    trailingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Remove $keyword",
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { onRemoveQuery(keyword) }
+                        )
+                    },
+                    label = { Text(keyword, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                )
+            }
+        }
+        TextButton(onClick = onClearAll) {
+            Text("Clear", style = MaterialTheme.typography.labelMedium)
+        }
+    }
+}
+
+/**
+ * Floating Liquid Glass selection action pill (replaces bottom nav while multi-selecting).
+ */
+@Composable
+fun LiquidGlassSelectionActionPill(
+    backdrop: Backdrop,
+    quality: LiquidGlassQuality,
+    config: LiquidGlassConfig,
+    allFavorited: Boolean,
+    onShare: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    onMove: () -> Unit,
+    onVault: () -> Unit,
+    onTrash: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val useDarkFg = isLightGlassSurface(config)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color.White.copy(alpha = 0.88f)
+
     LiquidGlassContainer(
-        shape = RoundedCornerShape(32.dp),
+        shape = RoundedCornerShape(percent = if (config.navCornerRound) 50 else 30),
         backdrop = backdrop,
         quality = quality,
-        tintColor = GlassDarkTint,
-        blurRadius = 12.dp,
-        refractionHeight = 16.dp,
-        refractionAmount = 22.dp,
+        config = config,
+        refractionHeight = (config.navHeightDp * 0.28f).dp,
+        refractionAmount = (config.navHeightDp * 0.44f).dp,
         shadowRadius = 20.dp,
         modifier = modifier
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp)
-            .fillMaxWidth()
-            .height(64.dp)
+            .padding(bottom = config.navBottomMarginDp.dp)
+            .fillMaxWidth(config.navWidthPercent)
+            .height(config.navHeightDp.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
+            horizontalArrangement = Arrangement.spacedBy(config.navButtonSpacingDp.dp)
         ) {
-            GlassNavItem(
-                selected = activeTab == GalleryTab.TIMELINE,
-                icon = if (activeTab == GalleryTab.TIMELINE) Icons.Filled.PhotoLibrary else Icons.Outlined.PhotoLibrary,
-                label = "Photos",
-                onClick = onTimelineClick,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("nav_tab_timeline")
+            GlassActionItem(selected = false, icon = Icons.Default.Share, label = "Share", fgColor = fgColor, onClick = onShare, modifier = Modifier.weight(1f))
+            GlassActionItem(
+                selected = allFavorited,
+                icon = if (allFavorited) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                label = if (allFavorited) "Unfav" else "Fav",
+                fgColor = fgColor,
+                onClick = onToggleFavorite,
+                modifier = Modifier.weight(1f)
             )
-            GlassNavItem(
-                selected = activeTab == GalleryTab.FOLDERS,
-                icon = if (activeTab == GalleryTab.FOLDERS) Icons.Filled.Folder else Icons.Outlined.Folder,
-                label = "Albums",
-                onClick = onFoldersClick,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("nav_tab_folders")
-            )
-            GlassNavItem(
-                selected = activeTab == GalleryTab.FAVORITES,
-                icon = if (activeTab == GalleryTab.FAVORITES) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                label = "Favorites",
-                onClick = onFavoritesClick,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("nav_tab_favorites")
-            )
-            GlassNavItem(
-                selected = activeTab == GalleryTab.LIBRARY,
-                icon = Icons.Outlined.VideoLibrary,
-                label = "Library",
-                onClick = onLibraryClick,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("nav_tab_library")
-            )
+            GlassActionItem(selected = false, icon = Icons.AutoMirrored.Filled.DriveFileMove, label = "Move", fgColor = fgColor, onClick = onMove, modifier = Modifier.weight(1f))
+            GlassActionItem(selected = false, icon = Icons.Default.Lock, label = "Vault", fgColor = fgColor, onClick = onVault, modifier = Modifier.weight(1f))
+            GlassActionItem(selected = false, icon = Icons.Default.DeleteOutline, label = "Trash", fgColor = fgColor, onClick = onTrash, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun GlassNavItem(
+private fun GlassActionItem(
     selected: Boolean,
     icon: ImageVector,
     label: String,
+    fgColor: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -318,69 +400,17 @@ private fun GlassNavItem(
         Icon(
             imageVector = icon,
             contentDescription = label,
-            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = if (selected) MaterialTheme.colorScheme.primary else fgColor,
             modifier = Modifier.size(21.dp)
         )
         Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
-            color = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
+            color = if (selected) MaterialTheme.colorScheme.primary else fgColor,
             maxLines = 1,
             softWrap = false
         )
-    }
-}
-
-/**
- * Floating Liquid Glass selection action pill (replaces bottom nav while multi-selecting).
- */
-@Composable
-fun LiquidGlassSelectionActionPill(
-    backdrop: Backdrop,
-    quality: LiquidGlassQuality,
-    allFavorited: Boolean,
-    onShare: () -> Unit,
-    onToggleFavorite: () -> Unit,
-    onMove: () -> Unit,
-    onVault: () -> Unit,
-    onTrash: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    LiquidGlassContainer(
-        shape = RoundedCornerShape(32.dp),
-        backdrop = backdrop,
-        quality = quality,
-        tintColor = GlassDarkTint,
-        blurRadius = 12.dp,
-        refractionHeight = 16.dp,
-        refractionAmount = 22.dp,
-        shadowRadius = 20.dp,
-        modifier = modifier
-            .navigationBarsPadding()
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .fillMaxWidth()
-            .height(64.dp)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly
-        ) {
-            GlassNavItem(selected = false, icon = Icons.Default.Share, label = "Share", onClick = onShare, modifier = Modifier.weight(1f))
-            GlassNavItem(
-                selected = allFavorited,
-                icon = if (allFavorited) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                label = if (allFavorited) "Unfav" else "Fav",
-                onClick = onToggleFavorite,
-                modifier = Modifier.weight(1f)
-            )
-            GlassNavItem(selected = false, icon = Icons.AutoMirrored.Filled.DriveFileMove, label = "Move", onClick = onMove, modifier = Modifier.weight(1f))
-            GlassNavItem(selected = false, icon = Icons.Default.Lock, label = "Vault", onClick = onVault, modifier = Modifier.weight(1f))
-            GlassNavItem(selected = false, icon = Icons.Default.DeleteOutline, label = "Trash", onClick = onTrash, modifier = Modifier.weight(1f))
-        }
     }
 }
 
@@ -393,6 +423,7 @@ fun LiquidGlassOverflowMenu(
     visible: Boolean,
     backdrop: Backdrop,
     quality: LiquidGlassQuality,
+    config: LiquidGlassConfig,
     currentGridColumns: Int,
     onDismiss: () -> Unit,
     onRefresh: () -> Unit,
@@ -402,6 +433,9 @@ fun LiquidGlassOverflowMenu(
     if (visible) {
         BackHandler(onBack = onDismiss)
     }
+    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(modifier = Modifier.fillMaxSize()) {
         if (visible) {
@@ -428,17 +462,18 @@ fun LiquidGlassOverflowMenu(
                 shape = RoundedCornerShape(22.dp),
                 backdrop = backdrop,
                 quality = quality,
-                tintColor = GlassSheetTint,
-                blurRadius = 14.dp,
-                refractionHeight = 14.dp,
-                refractionAmount = 18.dp,
-                shadowRadius = 20.dp,
+                config = config,
+                extraTintOpacity = SHEET_EXTRA_TINT_OPACITY,
+                refractionHeight = 16.dp,
+                refractionAmount = 22.dp,
+                shadowRadius = 22.dp,
                 modifier = Modifier.width(220.dp)
             ) {
                 Column(modifier = Modifier.padding(vertical = 8.dp)) {
                     GlassMenuRow(
                         icon = Icons.Default.Refresh,
                         label = "Refresh media",
+                        fgColor = fgColor,
                         onClick = {
                             onDismiss()
                             onRefresh()
@@ -447,19 +482,20 @@ fun LiquidGlassOverflowMenu(
                     GlassMenuRow(
                         icon = Icons.Default.Settings,
                         label = "Settings",
+                        fgColor = fgColor,
                         onClick = {
                             onDismiss()
                             onOpenSettings()
                         }
                     )
                     HorizontalDivider(
-                        color = Color.White.copy(alpha = 0.12f),
+                        color = fgColor.copy(alpha = 0.14f),
                         modifier = Modifier.padding(vertical = 6.dp, horizontal = 14.dp)
                     )
                     Text(
                         text = "Grid columns",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = mutedColor,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
                     )
                     Row(
@@ -474,7 +510,7 @@ fun LiquidGlassOverflowMenu(
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(CircleShape)
-                                    .background(if (selected) GlassActivePill else Color.White.copy(alpha = 0.08f))
+                                    .background(if (selected) GlassActivePill else fgColor.copy(alpha = 0.08f))
                                     .clickable {
                                         onDismiss()
                                         onSelectColumns(cols)
@@ -485,7 +521,7 @@ fun LiquidGlassOverflowMenu(
                                 Text(
                                     text = "$cols",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                    color = if (selected) MaterialTheme.colorScheme.primary else fgColor
                                 )
                             }
                         }
@@ -500,6 +536,7 @@ fun LiquidGlassOverflowMenu(
 private fun GlassMenuRow(
     icon: ImageVector,
     label: String,
+    fgColor: Color,
     onClick: () -> Unit
 ) {
     Row(
@@ -512,14 +549,14 @@ private fun GlassMenuRow(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurface,
+            tint = fgColor,
             modifier = Modifier.size(19.dp)
         )
         Spacer(modifier = Modifier.width(12.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
+            color = fgColor
         )
     }
 }
@@ -531,6 +568,7 @@ private fun GlassMenuRow(
 fun LiquidGlassConfirmDialog(
     backdrop: Backdrop,
     quality: LiquidGlassQuality,
+    config: LiquidGlassConfig,
     title: String,
     message: String,
     confirmLabel: String,
@@ -538,10 +576,14 @@ fun LiquidGlassConfirmDialog(
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
+    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.36f))
+            .background(Color.Black.copy(alpha = 0.34f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -553,10 +595,10 @@ fun LiquidGlassConfirmDialog(
             shape = RoundedCornerShape(26.dp),
             backdrop = backdrop,
             quality = quality,
-            tintColor = GlassSheetTint,
-            blurRadius = 16.dp,
-            refractionHeight = 16.dp,
-            refractionAmount = 22.dp,
+            config = config,
+            extraTintOpacity = SHEET_EXTRA_TINT_OPACITY,
+            refractionHeight = 18.dp,
+            refractionAmount = 26.dp,
             shadowRadius = 24.dp,
             modifier = Modifier
                 .padding(horizontal = 28.dp)
@@ -571,13 +613,13 @@ fun LiquidGlassConfirmDialog(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = fgColor
                 )
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = message,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = mutedColor
                 )
                 Spacer(modifier = Modifier.height(18.dp))
                 Row(
@@ -598,12 +640,13 @@ fun LiquidGlassConfirmDialog(
 }
 
 /**
- * In-window Liquid Glass bottom sheet for batch Move to album.
+ * In-window Liquid Glass bottom sheet for batch Move to album with animated entrance.
  */
 @Composable
 fun LiquidGlassMoveSheet(
     backdrop: Backdrop,
     quality: LiquidGlassQuality,
+    config: LiquidGlassConfig,
     selectedCount: Int,
     folderInput: String,
     destinations: List<String>,
@@ -613,10 +656,15 @@ fun LiquidGlassMoveSheet(
     onDismiss: () -> Unit
 ) {
     BackHandler(onBack = onDismiss)
+    val sheetState = remember { MutableTransitionState(false).apply { targetState = true } }
+    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else MaterialTheme.colorScheme.onSurface
+    val mutedColor = if (useDarkFg) Color(0xFF334155) else MaterialTheme.colorScheme.onSurfaceVariant
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.36f))
+            .background(Color.Black.copy(alpha = 0.34f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
@@ -625,7 +673,7 @@ fun LiquidGlassMoveSheet(
         contentAlignment = Alignment.BottomCenter
     ) {
         AnimatedVisibility(
-            visible = true,
+            visibleState = sheetState,
             enter = fadeIn(tween(150)) + slideInVertically(tween(220)) { it / 2 },
             exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 }
         ) {
@@ -633,10 +681,10 @@ fun LiquidGlassMoveSheet(
                 shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
                 backdrop = backdrop,
                 quality = quality,
-                tintColor = GlassSheetTint,
-                blurRadius = 16.dp,
-                refractionHeight = 16.dp,
-                refractionAmount = 22.dp,
+                config = config,
+                extraTintOpacity = SHEET_EXTRA_TINT_OPACITY,
+                refractionHeight = 18.dp,
+                refractionAmount = 26.dp,
                 shadowRadius = 24.dp,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -657,7 +705,7 @@ fun LiquidGlassMoveSheet(
                     Text(
                         text = "Move $selectedCount item${if (selectedCount == 1) "" else "s"} to album",
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = fgColor
                     )
                     Spacer(modifier = Modifier.height(12.dp))
                     Row(
@@ -684,7 +732,7 @@ fun LiquidGlassMoveSheet(
                         Text(
                             text = "Existing albums",
                             style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = mutedColor,
                             modifier = Modifier.padding(bottom = 4.dp)
                         )
                         destinations.forEach { folder ->
@@ -699,13 +747,13 @@ fun LiquidGlassMoveSheet(
                                 Icon(
                                     imageVector = Icons.Default.FolderOpen,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    tint = mutedColor
                                 )
                                 Spacer(modifier = Modifier.width(14.dp))
                                 Text(
                                     text = folder,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = fgColor
                                 )
                             }
                         }
