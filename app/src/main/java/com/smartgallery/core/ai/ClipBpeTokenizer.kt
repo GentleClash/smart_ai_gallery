@@ -135,8 +135,10 @@ class ClipBpeTokenizer private constructor(
         const val EOS_TOKEN = "<|endoftext|>"
         const val BOS_TOKEN_ID = 49406
         const val EOS_TOKEN_ID = 49407
-        const val PAD_TOKEN_ID = 49407
-        const val UNK_TOKEN_ID = 49407
+        // OpenCLIP / MobileCLIP2 pools at argmax(input_ids), so padding MUST be 0 (not 49407)
+        // otherwise every query collapses to the final padding token at slot 76.
+        const val PAD_TOKEN_ID = 0
+        const val UNK_TOKEN_ID = 0
         private const val END_OF_WORD = "</w>"
 
         private val WHITESPACE_PATTERN = Regex("\\s+")

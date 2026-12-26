@@ -24,10 +24,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
@@ -90,6 +92,7 @@ import com.smartgallery.core.settings.AppPreferences
 import com.smartgallery.core.storage.StorageProfiler
 import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.entity.IndexingFailureEntity
+import com.smartgallery.ui.components.AlbumPickerSheet
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -103,6 +106,7 @@ fun AiModelsScreen(
     textBackendName: String,
     visionOptProfileName: String,
     textOptProfileName: String,
+    availableFolders: List<String> = emptyList(),
     onSetActiveModel: (String?) -> Unit,
     onSetScheduleMode: (String) -> Unit,
     onSetVisionBackend: (OrtBackend) -> Unit,
@@ -146,6 +150,8 @@ fun AiModelsScreen(
     var devReport by remember { mutableStateOf<DevVerificationReport?>(null) }
     var devBenchmark by remember { mutableStateOf<BackendBenchmarkResult?>(null) }
     var textLoadedFlag by remember { mutableStateOf(runtime.isTextSessionLoaded()) }
+    var selectedTestFolder by remember { mutableStateOf<String?>(null) }
+    var showTestAlbumPicker by remember { mutableStateOf(false) }
     var retrievalQuery by remember { mutableStateOf("") }
     var isSearchingRetrieval by remember { mutableStateOf(false) }
     var retrievalHits by remember { mutableStateOf<List<SemanticSearchHit>>(emptyList()) }
@@ -218,7 +224,7 @@ fun AiModelsScreen(
         }
     }
 
-    fun triggerManualIndexing(target: AiModelVariant, maxImages: Int = Int.MAX_VALUE) {
+    fun triggerManualIndexing(target: AiModelVariant, maxImages: Int = Int.MAX_VALUE, folderName: String? = null) {
         val snap = ThermalMonitor.readSnapshot(context)
         thermal = snap
         if (ThermalMonitor.isTooHotForManualStart(snap)) {
@@ -226,10 +232,11 @@ fun AiModelsScreen(
             return
         }
         onSetScheduleMode("MANUAL")
-        AiIndexingWorker.enqueueManualIndexing(context, target.modelId, maxImages)
+        AiIndexingWorker.enqueueManualIndexing(context, target.modelId, maxImages, folderName)
+        val scope = if (!folderName.isNullOrBlank()) " in '$folderName'" else ""
         onStatusMessage(
-            if (maxImages < Int.MAX_VALUE) "Queued $maxImages-photo indexing run"
-            else "Started photo indexing"
+            if (maxImages < Int.MAX_VALUE) "Queued up to $maxImages-photo indexing run$scope"
+            else "Started photo indexing$scope"
         )
     }
 
@@ -635,6 +642,58 @@ fun AiModelsScreen(
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     val active = installedVariant
+
+                    // Test album scope selector (plain M3 AlbumPickerSheet)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                            .clickable(enabled = availableFolders.isNotEmpty()) { showTestAlbumPicker = true }
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.FolderOpen,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Test album: ${selectedTestFolder ?: "All photos"}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Scopes 4×2 Matrix sample, Batch indexing, and Retrieval test",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (selectedTestFolder != null) {
+                            TextButton(
+                                onClick = { selectedTestFolder = null }
+                            ) {
+                                Icon(Icons.Default.Close, contentDescription = "Reset to all photos", modifier = Modifier.size(14.dp))
+                                Spacer(Modifier.width(2.dp))
+                                Text("All")
+                            }
+                        } else {
+                            Text(
+                                text = if (availableFolders.isEmpty()) "No albums" else "Pick",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
                             enabled = active != null && !isRunningDevChecks && !isRunningBenchmark,
@@ -666,7 +725,7 @@ fun AiModelsScreen(
                                 isRunningBenchmark = true
                                 scope.launch {
                                     val runner = DevVerificationRunner(context, pluginManager, runtime, dao)
-                                    val bench = runner.runCpuVsXnnpackBenchmark(target)
+                                    val bench = runner.runCpuVsXnnpackBenchmark(target, folderName = selectedTestFolder)
                                     devBenchmark = bench
                                     val existing = devReport ?: runner.runCoreChecks(target)
                                     devReport = existing.copy(benchmark = bench)
@@ -682,19 +741,27 @@ fun AiModelsScreen(
                                 Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
                             Spacer(Modifier.width(6.dp))
-                            Text("CPU vs XNN", maxLines = 1)
+                            Text("4×2 Matrix", maxLines = 1)
                         }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedButton(
                             enabled = active != null && indexProgress.phase != AiIndexJobPhase.RUNNING,
-                            onClick = { active?.let { triggerManualIndexing(it, maxImages = 100) } },
+                            onClick = {
+                                active?.let {
+                                    triggerManualIndexing(it, maxImages = 100, folderName = selectedTestFolder)
+                                }
+                            },
                             modifier = Modifier.weight(1f)
                         ) {
                             Icon(Icons.Default.Memory, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("Batch 100", maxLines = 1)
+                            Text(
+                                if (selectedTestFolder != null) "Index album (≤100)" else "Batch 100",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         OutlinedButton(
                             onClick = {
@@ -708,6 +775,37 @@ fun AiModelsScreen(
                         }
                     }
 
+                    val benchWithWinner = devBenchmark
+                    if (benchWithWinner != null && (benchWithWinner.visionWinner != null || benchWithWinner.textWinner != null)) {
+                        val summary = buildString {
+                            benchWithWinner.visionWinner?.let {
+                                append("V: ${it.backend.label}/${it.optProfile.label}")
+                            }
+                            if (benchWithWinner.visionWinner != null && benchWithWinner.textWinner != null) append(" • ")
+                            benchWithWinner.textWinner?.let {
+                                append("T: ${it.backend.label}/${it.optProfile.label}")
+                            }
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                benchWithWinner.visionWinner?.let {
+                                    onSetVisionBackend(it.backend)
+                                    onSetVisionOptProfile(it.optProfile)
+                                }
+                                benchWithWinner.textWinner?.let {
+                                    onSetTextBackend(it.backend)
+                                    onSetTextOptProfile(it.optProfile)
+                                }
+                                onStatusMessage("Applied fastest valid vision & text configs")
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Apply winners ($summary)", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
                     Text(
                         text = "Text session loaded: $textLoadedFlag | Native peak (last batch): ${
                             String.format(Locale.US, "%.1f MB", indexProgress.peakNativeHeapMb)
@@ -718,7 +816,7 @@ fun AiModelsScreen(
 
                     if (active == null) {
                         Text(
-                            text = "Download S0 or S2 above to run verification checks and CPU vs XNNPACK benchmarks.",
+                            text = "Download S0 or S2 above to run verification checks and 4×2 matrix benchmarks.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -777,6 +875,11 @@ fun AiModelsScreen(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    Text(
+                        text = "Searching: ${selectedTestFolder ?: "All indexed photos"}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -797,7 +900,14 @@ fun AiModelsScreen(
                                 scope.launch {
                                     runCatching {
                                         val runner = DevVerificationRunner(context, pluginManager, runtime, dao)
-                                        runner.semanticSearch(target, retrievalQuery.trim(), textBackend, textOpt, topK = 5)
+                                        runner.semanticSearch(
+                                            variant = target,
+                                            query = retrievalQuery.trim(),
+                                            backend = textBackend,
+                                            optProfile = textOpt,
+                                            topK = 5,
+                                            folderName = selectedTestFolder
+                                        )
                                     }.onSuccess { hits ->
                                         retrievalHits = hits
                                         textLoadedFlag = runtime.isTextSessionLoaded()
@@ -845,6 +955,13 @@ fun AiModelsScreen(
                                         text = String.format(Locale.US, "%.3f", hit.score),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = File(hit.media.filePath).name,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -1024,6 +1141,19 @@ fun AiModelsScreen(
                     Text("Cancel")
                 }
             }
+        )
+    }
+
+    if (showTestAlbumPicker) {
+        AlbumPickerSheet(
+            title = "Choose test album",
+            destinations = availableFolders,
+            onSelectAlbum = { folder ->
+                selectedTestFolder = folder
+                showTestAlbumPicker = false
+            },
+            onDismiss = { showTestAlbumPicker = false },
+            allowCreate = false
         )
     }
 }

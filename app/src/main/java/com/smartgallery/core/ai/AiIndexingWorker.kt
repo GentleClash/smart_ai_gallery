@@ -92,6 +92,7 @@ class AiIndexingWorker(
         val isManual = inputData.getBoolean(KEY_MANUAL_RUN, false)
         val maxImages = inputData.getInt(KEY_MAX_IMAGES, Int.MAX_VALUE)
         val requestedModelId = inputData.getString(KEY_MODEL_ID)
+        val targetFolderName = inputData.getString(KEY_FOLDER_NAME)?.takeIf { it.isNotBlank() }
 
         val app = applicationContext as? SmartGalleryApplication
         val prefs = AppPreferences(applicationContext)
@@ -225,7 +226,11 @@ class AiIndexingWorker(
 
             outer@ while (!isStopped && processedCount < maxImages) {
                 val pageLimit = minOf(PAGE_SIZE, maxImages - processedCount)
-                val page = dao.getUnindexedImagesAfter(variant.modelId, lastHash, pageLimit)
+                val page = if (targetFolderName != null) {
+                    dao.getUnindexedImagesInFolderAfter(variant.modelId, targetFolderName, lastHash, pageLimit)
+                } else {
+                    dao.getUnindexedImagesAfter(variant.modelId, lastHash, pageLimit)
+                }
                 if (page.isEmpty()) break
                 lastHash = page.last().fileHash
 
@@ -477,6 +482,7 @@ class AiIndexingWorker(
         const val KEY_MANUAL_RUN = "manual_run"
         const val KEY_MAX_IMAGES = "max_images"
         const val KEY_MODEL_ID = "model_id"
+        const val KEY_FOLDER_NAME = "folder_name"
         private const val PAGE_SIZE = 32
         private const val DB_BATCH_SIZE = 32
         private const val THERMAL_ABORT_TOKEN = "__THERMAL_ABORT__"
@@ -488,10 +494,10 @@ class AiIndexingWorker(
                 .setRequiresCharging(true)
                 .setRequiresDeviceIdle(true)
                 .build()
+            // Android JobScheduler forbids custom setBackoffCriteria on idle-mode jobs
             val req = PeriodicWorkRequestBuilder<AiIndexingWorker>(1, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .setInputData(workDataOf(KEY_MANUAL_RUN to false, KEY_MODEL_ID to modelId))
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES)
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 UNIQUE_IDLE_WORK,
@@ -500,13 +506,19 @@ class AiIndexingWorker(
             )
         }
 
-        fun enqueueManualIndexing(context: Context, modelId: String, maxImages: Int = Int.MAX_VALUE) {
+        fun enqueueManualIndexing(
+            context: Context,
+            modelId: String,
+            maxImages: Int = Int.MAX_VALUE,
+            folderName: String? = null
+        ) {
             val req = OneTimeWorkRequestBuilder<AiIndexingWorker>()
                 .setInputData(
                     workDataOf(
                         KEY_MANUAL_RUN to true,
                         KEY_MAX_IMAGES to maxImages,
-                        KEY_MODEL_ID to modelId
+                        KEY_MODEL_ID to modelId,
+                        KEY_FOLDER_NAME to folderName
                     )
                 )
                 .build()

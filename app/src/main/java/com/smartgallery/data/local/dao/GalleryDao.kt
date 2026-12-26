@@ -439,6 +439,14 @@ interface GalleryDao {
 
     @Query(
         """
+        SELECT COUNT(*) FROM media_files
+        WHERE is_private = 0 AND is_trashed = 0 AND mime_type LIKE 'image/%' AND folder_name = :folderName
+        """
+    )
+    suspend fun getPublicImageCountInFolder(folderName: String): Int
+
+    @Query(
+        """
         SELECT COUNT(*) FROM media_embeddings e
         INNER JOIN media_files m ON m.file_hash = e.file_hash
         WHERE e.model_id = :modelId AND m.is_private = 0 AND m.is_trashed = 0
@@ -492,11 +500,51 @@ interface GalleryDao {
                m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
         FROM media_files m
         WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.folder_name = :folderName
+          AND m.file_hash > :lastHash
+          AND NOT EXISTS (
+              SELECT 1 FROM media_embeddings e
+              WHERE e.file_hash = m.file_hash AND e.model_id = :modelId
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_indexing_failures f
+              WHERE f.file_hash = m.file_hash AND f.model_id = :modelId
+          )
+        ORDER BY m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedImagesInFolderAfter(
+        modelId: String,
+        folderName: String,
+        lastHash: String,
+        limit: Int
+    ): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
         ORDER BY m.date_modified DESC, m.file_hash ASC
         LIMIT :limit
         """
     )
     suspend fun getRecentPublicImages(limit: Int): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.folder_name = :folderName
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getRecentPublicImagesInFolder(folderName: String, limit: Int): List<MediaForIndexingRow>
 
     @Query(
         """
@@ -545,6 +593,25 @@ interface GalleryDao {
     )
     suspend fun getPublicEmbeddingsAfter(
         modelId: String,
+        lastHash: String,
+        limit: Int
+    ): List<EmbeddingScanRow>
+
+    @Query(
+        """
+        SELECT e.file_hash AS file_hash, e.embedding_blob AS embedding_blob
+        FROM media_embeddings e
+        INNER JOIN media_files m ON m.file_hash = e.file_hash
+        WHERE e.model_id = :modelId AND m.is_private = 0 AND m.is_trashed = 0
+          AND m.folder_name = :folderName
+          AND e.file_hash > :lastHash
+        ORDER BY e.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getPublicEmbeddingsInFolderAfter(
+        modelId: String,
+        folderName: String,
         lastHash: String,
         limit: Int
     ): List<EmbeddingScanRow>

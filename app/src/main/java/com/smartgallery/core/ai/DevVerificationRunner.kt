@@ -18,14 +18,30 @@ data class VerificationItemResult(
     val detail: String
 )
 
+data class ConfigBenchRow(
+    val backend: OrtBackend,
+    val optProfile: OrtOptProfile,
+    val loadMs: Long = 0L,
+    val nativeDeltaMb: Float = 0f,
+    val avgInferMs: Double = 0.0,
+    val badCount: Int = 0,
+    val rawNorm: Float = 0f,
+    val l2Norm: Float = 0f,
+    val cosSimVsBaseline: Float = 0f,
+    val fallbackUsed: Boolean = false,
+    val error: String? = null
+) {
+    val isValidWinnerCandidate: Boolean
+        get() = error == null && badCount == 0 && l2Norm in 0.99f..1.01f && cosSimVsBaseline >= 0.99f
+}
+
 data class BackendBenchmarkResult(
-    val visionCpuMs: Double? = null,
-    val visionXnnpackMs: Double? = null,
-    val visionCosSim: Float? = null,
-    val visionWinner: OrtBackend? = null,
-    val textCpuMs: Double? = null,
-    val textXnnpackMs: Double? = null,
-    val textCosSim: Float? = null,
+    val sampleLabel: String = "",
+    val visionRuns: List<ConfigBenchRow> = emptyList(),
+    val textRuns: List<ConfigBenchRow> = emptyList(),
+    val textDiversityCosSim: Float? = null,
+    val visionWinner: ConfigBenchRow? = null,
+    val textWinner: ConfigBenchRow? = null,
     val error: String? = null
 )
 
@@ -57,15 +73,44 @@ data class DevVerificationReport(
         }
         if (benchmark != null) {
             appendLine()
-            appendLine("### Benchmark Summary")
-            benchmark.visionCpuMs?.let { appendLine("- Vision Default CPU (4T): ${String.format(Locale.US, "%.1f", it)} ms/img") }
-            benchmark.visionXnnpackMs?.let { appendLine("- Vision XNNPACK (4T, ORT=1, spin=0): ${String.format(Locale.US, "%.1f", it)} ms/img") }
-            benchmark.visionCosSim?.let { appendLine("- Vision CPU vs XNNPACK cos_sim: ${String.format(Locale.US, "%.5f", it)}") }
-            benchmark.visionWinner?.let { appendLine("- Recommended vision backend: **${it.label}**") }
-            benchmark.textCpuMs?.let { appendLine("- Text Default CPU (4T): ${String.format(Locale.US, "%.1f", it)} ms/query") }
-            benchmark.textXnnpackMs?.let { appendLine("- Text XNNPACK (4T, ORT=1, spin=0): ${String.format(Locale.US, "%.1f", it)} ms/query") }
-            benchmark.textCosSim?.let { appendLine("- Text CPU vs XNNPACK cos_sim: ${String.format(Locale.US, "%.5f", it)}") }
+            appendLine("### Benchmark Matrix (4 Vision × 4 Text = 16 pairs)")
+            if (benchmark.sampleLabel.isNotBlank()) {
+                appendLine("- Sample: ${benchmark.sampleLabel}")
+            }
+            benchmark.textDiversityCosSim?.let {
+                appendLine("- Text diversity cos_sim(\"red\", \"sunset\"): ${String.format(Locale.US, "%.4f", it)} (expect < 0.85)")
+            }
+            if (benchmark.visionRuns.isNotEmpty()) {
+                appendLine("- **Vision encoder:**")
+                benchmark.visionRuns.forEach { r ->
+                    appendLine("  - ${formatBenchRow(r)}")
+                }
+            }
+            benchmark.visionWinner?.let {
+                appendLine("- Recommended vision: **${it.backend.label} + ${it.optProfile.label}** (${String.format(Locale.US, "%.1f", it.avgInferMs)} ms/img)")
+            }
+            if (benchmark.textRuns.isNotEmpty()) {
+                appendLine("- **Text encoder:**")
+                benchmark.textRuns.forEach { r ->
+                    appendLine("  - ${formatBenchRow(r)}")
+                }
+            }
+            benchmark.textWinner?.let {
+                appendLine("- Recommended text: **${it.backend.label} + ${it.optProfile.label}** (${String.format(Locale.US, "%.1f", it.avgInferMs)} ms/query)")
+            }
             benchmark.error?.let { appendLine("- Benchmark error: $it") }
+        }
+    }
+
+    private fun formatBenchRow(r: ConfigBenchRow): String {
+        val label = "${r.backend.label} / ${r.optProfile.label}"
+        return if (r.error != null) {
+            "`$label` → ERROR: ${r.error}"
+        } else {
+            "`$label` → ${String.format(Locale.US, "%.1f", r.avgInferMs)}ms " +
+                "(load=${r.loadMs}ms, ΔRAM=${String.format(Locale.US, "%.1f", r.nativeDeltaMb)}MB, " +
+                "bad=${r.badCount}, rawNorm=${String.format(Locale.US, "%.4f", r.rawNorm)}, " +
+                "L2=${String.format(Locale.US, "%.4f", r.l2Norm)}, cos=${String.format(Locale.US, "%.5f", r.cosSimVsBaseline)})"
         }
     }
 }
@@ -157,7 +202,7 @@ class DevVerificationRunner(
                 )
             }
 
-            // 5. CLIP BPE tokenizer edge cases
+            // 5. CLIP BPE tokenizer edge cases (PAD=0 for OpenCLIP argmax EOS pooling)
             val tokFile = pluginManager.getVariantFile(variant, variant.tokenizerFileName)
             val tokResult = runCatching {
                 val tok = ClipBpeTokenizer.loadFromFile(tokFile)
@@ -168,21 +213,23 @@ class DevVerificationRunner(
                 val ok = emptyIds.size == 77 && normalIds.size == 77 && longIds.size == 77 &&
                     emptyIds[0] == ClipBpeTokenizer.BOS_TOKEN_ID.toLong() &&
                     emptyIds[1] == ClipBpeTokenizer.EOS_TOKEN_ID.toLong() &&
+                    emptyIds[2] == ClipBpeTokenizer.PAD_TOKEN_ID.toLong() &&
+                    emptyIds.drop(2).all { it == 0L } &&
                     normalIds[0] == ClipBpeTokenizer.BOS_TOKEN_ID.toLong() &&
-                    normalIds.contains(ClipBpeTokenizer.EOS_TOKEN_ID.toLong()) &&
+                    normalIds.count { it == ClipBpeTokenizer.EOS_TOKEN_ID.toLong() } == 1 &&
                     longIds[0] == ClipBpeTokenizer.BOS_TOKEN_ID.toLong() &&
                     longIds[76] == ClipBpeTokenizer.EOS_TOKEN_ID.toLong() &&
                     longIds.all { it in 0 until tok.vocabSize() }
-                ok to "vocab=${tok.vocabSize()}, empty=${emptyIds.size} (bos=${emptyIds[0]},eos=${emptyIds[1]}), normal=${normalIds.size}, >77w=${longIds.size} (end=${longIds[76]})"
+                ok to "vocab=${tok.vocabSize()}, empty=[${emptyIds[0]},${emptyIds[1]},${emptyIds[2]}..], pad=${ClipBpeTokenizer.PAD_TOKEN_ID}, eosCount(normal)=${normalIds.count { it == 49407L }}, >77w end=${longIds[76]}"
             }.getOrElse { false to (it.message ?: it.javaClass.simpleName) }
             results += VerificationItemResult(
                 category = "Tokenizer",
-                title = "Empty, normal, >77-word edge cases",
+                title = "Empty, normal, >77-word & PAD=0",
                 passed = tokResult.first,
                 detail = tokResult.second
             )
 
-            // 6. Load-time peak RAM check (BASIC_OPT first, NO_OPT fallback) + shape/NaN/L2 norm
+            // 6. Load-time peak RAM check (BASIC_OPT first, NO_OPT fallback) + shape/NaN/L2 norm + diversity
             var textLoadedOk = false
             var visionLoadedOk = false
             if (integrity.allPassed) {
@@ -220,13 +267,16 @@ class DevVerificationRunner(
                     runtime.openTempTextSession(variant, OrtBackend.DEFAULT_CPU, OrtOptProfile.BASIC_OPT, allowFallback = true)
                         .use { sess ->
                             val afterLoadMb = nativeHeapMb()
-                            val emb = sess.embed("a photo of food on a table")
-                            textLoadedOk = emb.isValid
+                            val embRed = sess.embed("red")
+                            val embSunset = sess.embed("sunset")
+                            val divCos = MobileClipRuntime.cosineSimilarity(embRed.normalized, embSunset.normalized)
+                            val divOk = embRed.isValid && embSunset.isValid && divCos < 0.85f
+                            textLoadedOk = divOk
                             results += VerificationItemResult(
                                 category = "Runtime",
-                                title = "Text load RAM & embedding stats",
-                                passed = emb.isValid,
-                                detail = "profile=${sess.actualProfile.label} (fallback=${sess.fallbackUsed}), load=${sess.loadMs}ms, native=${fmtMb(textBeforeMb)}→${fmtMb(afterLoadMb)}, infer=${emb.inferenceMs}ms, dim=${emb.outputDim}, bad=${emb.nanOrInfCount}, L2=${fmt4(emb.normalizedL2Norm)}"
+                                title = "Text load RAM, L2 & EOS diversity",
+                                passed = divOk,
+                                detail = "profile=${sess.actualProfile.label} (fallback=${sess.fallbackUsed}), load=${sess.loadMs}ms, native=${fmtMb(textBeforeMb)}→${fmtMb(afterLoadMb)}, infer=${embSunset.inferenceMs}ms, bad=${embSunset.nanOrInfCount}, rawNorm=${fmt4(embSunset.rawL2Norm)}, L2=${fmt4(embSunset.normalizedL2Norm)}, cos(red,sunset)=${fmt4(divCos)}"
                             )
                         }
                 }
@@ -269,94 +319,165 @@ class DevVerificationRunner(
         }
 
     /**
-     * Benchmarks Default CPU (4T) vs XNNPACK (4T, ORT intraOp=1, allow_spinning=0) for both
-     * vision_model and text_model, verifying cos_sim >= 0.99.
+     * Benchmarks all 4 (backend, optProfile) combinations independently for vision_model and text_model,
+     * covering all 16 (vision, text) runtime pairings while reporting NaN/Inf, rawNorm, L2, RAM delta,
+     * load time, inference latency, and cosine similarity vs (Default CPU, BASIC_OPT).
      */
-    suspend fun runCpuVsXnnpackBenchmark(variant: AiModelVariant): BackendBenchmarkResult =
-        withContext(Dispatchers.IO) {
-            try {
-                val sample = dao.getRecentPublicImages(1).firstOrNull()
-                    ?: return@withContext BackendBenchmarkResult(error = "No gallery image found for vision benchmark.")
-                val prep = VisionPreprocessor.preprocessFile(sample.filePath, sample.exifOrientation)
-                    ?: return@withContext BackendBenchmarkResult(error = "Could not decode sample image.")
-                val threads = runtime.defaultThreadCount()
+    suspend fun runCpuVsXnnpackBenchmark(
+        variant: AiModelVariant,
+        folderName: String? = null
+    ): BackendBenchmarkResult = withContext(Dispatchers.IO) {
+        try {
+            val sample = if (!folderName.isNullOrBlank()) {
+                dao.getRecentPublicImagesInFolder(folderName, 1).firstOrNull()
+            } else {
+                dao.getRecentPublicImages(1).firstOrNull()
+            } ?: return@withContext BackendBenchmarkResult(
+                error = if (folderName != null) "No image found in album '$folderName'."
+                else "No gallery image found for vision benchmark."
+            )
+            val prep = VisionPreprocessor.preprocessFile(sample.filePath, sample.exifOrientation)
+                ?: return@withContext BackendBenchmarkResult(error = "Could not decode sample image.")
+            val threads = runtime.defaultThreadCount()
+            val combos = listOf(
+                OrtBackend.DEFAULT_CPU to OrtOptProfile.BASIC_OPT,
+                OrtBackend.DEFAULT_CPU to OrtOptProfile.NO_OPT_NO_ARENA,
+                OrtBackend.XNNPACK to OrtOptProfile.BASIC_OPT,
+                OrtBackend.XNNPACK to OrtOptProfile.NO_OPT_NO_ARENA
+            )
 
-                var cpuEmb: FloatArray? = null
-                var xnnEmb: FloatArray? = null
-                var vCpuMs = 0.0
-                var vXnnMs = 0.0
-
-                runtime.openVisionSession(variant, OrtBackend.DEFAULT_CPU, OrtOptProfile.BASIC_OPT, threads).session.use { sess ->
-                    sess.embed(prep.chwBuffer) // warmup
-                    val times = (1..3).map {
-                        val s = sess.embed(prep.chwBuffer)
-                        cpuEmb = s.normalized
-                        s.inferenceMs.toDouble()
+            // Vision matrix (4 configs)
+            var vBaseline: FloatArray? = null
+            val vRows = mutableListOf<ConfigBenchRow>()
+            for ((backend, profile) in combos) {
+                val beforeMb = nativeHeapMb()
+                val row = runCatching {
+                    val loaded = runtime.openVisionSession(
+                        variant = variant,
+                        backend = backend,
+                        preferredOptProfile = profile,
+                        threads = threads,
+                        allowFallback = false
+                    )
+                    loaded.session.use { sess ->
+                        val deltaMb = (nativeHeapMb() - beforeMb).coerceAtLeast(0f)
+                        sess.embed(prep.chwBuffer) // warmup
+                        var lastStats: EmbeddingStats? = null
+                        val times = (1..3).map {
+                            val s = sess.embed(prep.chwBuffer)
+                            lastStats = s
+                            s.inferenceMs.toDouble()
+                        }
+                        val stats = lastStats!!
+                        if (backend == OrtBackend.DEFAULT_CPU && profile == OrtOptProfile.BASIC_OPT) {
+                            vBaseline = stats.normalized
+                        }
+                        val cos = if (vBaseline != null && stats.nanOrInfCount == 0 && stats.normalizedL2Norm > 0f) {
+                            MobileClipRuntime.cosineSimilarity(vBaseline!!, stats.normalized)
+                        } else 0f
+                        ConfigBenchRow(
+                            backend = backend,
+                            optProfile = loaded.actualProfile,
+                            loadMs = loaded.loadMs,
+                            nativeDeltaMb = deltaMb,
+                            avgInferMs = times.average(),
+                            badCount = stats.nanOrInfCount,
+                            rawNorm = stats.rawL2Norm,
+                            l2Norm = stats.normalizedL2Norm,
+                            cosSimVsBaseline = cos,
+                            fallbackUsed = loaded.fallbackUsed
+                        )
                     }
-                    vCpuMs = times.average()
+                }.getOrElse { err ->
+                    ConfigBenchRow(
+                        backend = backend,
+                        optProfile = profile,
+                        error = err.message ?: err.javaClass.simpleName
+                    )
                 }
-
-                runtime.openVisionSession(variant, OrtBackend.XNNPACK, OrtOptProfile.BASIC_OPT, threads).session.use { sess ->
-                    sess.embed(prep.chwBuffer) // warmup
-                    val times = (1..3).map {
-                        val s = sess.embed(prep.chwBuffer)
-                        xnnEmb = s.normalized
-                        s.inferenceMs.toDouble()
-                    }
-                    vXnnMs = times.average()
-                }
-
-                val vCos = if (cpuEmb != null && xnnEmb != null) {
-                    MobileClipRuntime.cosineSimilarity(cpuEmb!!, xnnEmb!!)
-                } else 0f
-                val winner = if (vCos >= 0.99f && vXnnMs < vCpuMs) OrtBackend.XNNPACK else OrtBackend.DEFAULT_CPU
-
-                var tCpuEmb: FloatArray? = null
-                var tXnnEmb: FloatArray? = null
-                var tCpuMs = 0.0
-                var tXnnMs = 0.0
-                val testQuery = "a sunny beach with blue ocean"
-
-                runtime.openTempTextSession(variant, OrtBackend.DEFAULT_CPU, OrtOptProfile.BASIC_OPT, threads, allowFallback = true).use { sess ->
-                    sess.embed(testQuery) // warmup
-                    val times = (1..3).map {
-                        val s = sess.embed(testQuery)
-                        tCpuEmb = s.normalized
-                        s.inferenceMs.toDouble()
-                    }
-                    tCpuMs = times.average()
-                }
-
-                runtime.openTempTextSession(variant, OrtBackend.XNNPACK, OrtOptProfile.BASIC_OPT, threads, allowFallback = true).use { sess ->
-                    sess.embed(testQuery) // warmup
-                    val times = (1..3).map {
-                        val s = sess.embed(testQuery)
-                        tXnnEmb = s.normalized
-                        s.inferenceMs.toDouble()
-                    }
-                    tXnnMs = times.average()
-                }
-
-                val tCos = if (tCpuEmb != null && tXnnEmb != null) {
-                    MobileClipRuntime.cosineSimilarity(tCpuEmb!!, tXnnEmb!!)
-                } else 0f
-
-                BackendBenchmarkResult(
-                    visionCpuMs = vCpuMs,
-                    visionXnnpackMs = vXnnMs,
-                    visionCosSim = vCos,
-                    visionWinner = winner,
-                    textCpuMs = tCpuMs,
-                    textXnnpackMs = tXnnMs,
-                    textCosSim = tCos
-                )
-            } catch (t: Throwable) {
-                BackendBenchmarkResult(error = t.message ?: t.javaClass.simpleName)
+                vRows.add(row)
             }
+
+            // Text matrix (4 configs) + EOS diversity check
+            var tBaseline: FloatArray? = null
+            var diversityCos: Float? = null
+            val testQuery = "a sunny beach with blue ocean"
+            val tRows = mutableListOf<ConfigBenchRow>()
+            for ((backend, profile) in combos) {
+                val beforeMb = nativeHeapMb()
+                val row = runCatching {
+                    runtime.openTempTextSession(
+                        variant = variant,
+                        backend = backend,
+                        profile = profile,
+                        threads = threads,
+                        allowFallback = false
+                    ).use { sess ->
+                        val deltaMb = (nativeHeapMb() - beforeMb).coerceAtLeast(0f)
+                        sess.embed(testQuery) // warmup
+                        var lastStats: EmbeddingStats? = null
+                        val times = (1..3).map {
+                            val s = sess.embed(testQuery)
+                            lastStats = s
+                            s.inferenceMs.toDouble()
+                        }
+                        val stats = lastStats!!
+                        if (backend == OrtBackend.DEFAULT_CPU && profile == OrtOptProfile.BASIC_OPT) {
+                            tBaseline = stats.normalized
+                            val red = sess.embed("red")
+                            val sunset = sess.embed("sunset")
+                            diversityCos = MobileClipRuntime.cosineSimilarity(red.normalized, sunset.normalized)
+                        }
+                        val cos = if (tBaseline != null && stats.nanOrInfCount == 0 && stats.normalizedL2Norm > 0f) {
+                            MobileClipRuntime.cosineSimilarity(tBaseline!!, stats.normalized)
+                        } else 0f
+                        ConfigBenchRow(
+                            backend = backend,
+                            optProfile = sess.actualProfile,
+                            loadMs = sess.loadMs,
+                            nativeDeltaMb = deltaMb,
+                            avgInferMs = times.average(),
+                            badCount = stats.nanOrInfCount,
+                            rawNorm = stats.rawL2Norm,
+                            l2Norm = stats.normalizedL2Norm,
+                            cosSimVsBaseline = cos,
+                            fallbackUsed = sess.fallbackUsed
+                        )
+                    }
+                }.getOrElse { err ->
+                    ConfigBenchRow(
+                        backend = backend,
+                        optProfile = profile,
+                        error = err.message ?: err.javaClass.simpleName
+                    )
+                }
+                tRows.add(row)
+            }
+
+            val vWinner = vRows.filter { it.isValidWinnerCandidate }.minByOrNull { it.avgInferMs }
+            val tWinner = tRows.filter { it.isValidWinnerCandidate }.minByOrNull { it.avgInferMs }
+            val label = buildString {
+                if (!folderName.isNullOrBlank()) append("album '$folderName' / ")
+                append(sample.filePath.substringAfterLast('/'))
+                append(" (${prep.rawWidth}×${prep.rawHeight}, EXIF=${prep.exifOrientation})")
+            }
+
+            BackendBenchmarkResult(
+                sampleLabel = label,
+                visionRuns = vRows,
+                textRuns = tRows,
+                textDiversityCosSim = diversityCos,
+                visionWinner = vWinner,
+                textWinner = tWinner
+            )
+        } catch (t: Throwable) {
+            BackendBenchmarkResult(error = t.message ?: t.javaClass.simpleName)
         }
+    }
 
     /**
-     * Scans cached embeddings for [modelId] using keyset pagination and returns the top-K semantic hits.
+     * Scans cached embeddings for [variant.modelId] (optionally scoped to [folderName]) using keyset
+     * pagination and returns the top-K semantic hits.
      */
     suspend fun semanticSearch(
         variant: AiModelVariant,
@@ -364,7 +485,8 @@ class DevVerificationRunner(
         backend: OrtBackend,
         optProfile: OrtOptProfile,
         topK: Int = 5,
-        minScore: Float = 0.0f
+        minScore: Float = 0.0f,
+        folderName: String? = null
     ): List<SemanticSearchHit> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
         val textEmb = runtime.embedText(variant, query, backend, optProfile).normalized
@@ -372,7 +494,11 @@ class DevVerificationRunner(
         var lastHash = ""
         val pageSize = 250
         while (true) {
-            val page = dao.getPublicEmbeddingsAfter(variant.modelId, lastHash, pageSize)
+            val page = if (!folderName.isNullOrBlank()) {
+                dao.getPublicEmbeddingsInFolderAfter(variant.modelId, folderName, lastHash, pageSize)
+            } else {
+                dao.getPublicEmbeddingsAfter(variant.modelId, lastHash, pageSize)
+            }
             if (page.isEmpty()) break
             lastHash = page.last().fileHash
             for (row in page) {

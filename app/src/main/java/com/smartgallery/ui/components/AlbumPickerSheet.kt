@@ -48,10 +48,11 @@ fun AlbumPickerSheet(
     title: String,
     destinations: List<String>,
     onSelectAlbum: (String) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    allowCreate: Boolean = true
 ) {
     var query by remember { mutableStateOf("") }
-    var searchExpanded by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(!allowCreate) }
 
     val sortedDestinations = remember(destinations) {
         destinations
@@ -91,16 +92,18 @@ fun AlbumPickerSheet(
                     color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                IconButton(
-                    onClick = {
-                        searchExpanded = !searchExpanded
-                        if (!searchExpanded) query = ""
+                if (allowCreate) {
+                    IconButton(
+                        onClick = {
+                            searchExpanded = !searchExpanded
+                            if (!searchExpanded) query = ""
+                        }
+                    ) {
+                        Icon(
+                            imageVector = if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = if (searchExpanded) "Close search" else "Search albums"
+                        )
                     }
-                ) {
-                    Icon(
-                        imageVector = if (searchExpanded) Icons.Default.Close else Icons.Default.Search,
-                        contentDescription = if (searchExpanded) "Close search" else "Search albums"
-                    )
                 }
             }
 
@@ -115,7 +118,13 @@ fun AlbumPickerSheet(
                     value = query,
                     onValueChange = { query = it },
                     label = {
-                        Text(if (searchExpanded) "Search or create album" else "New album name")
+                        Text(
+                            when {
+                                !allowCreate -> "Search albums"
+                                searchExpanded -> "Search or create album"
+                                else -> "New album name"
+                            }
+                        )
                     },
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
@@ -135,19 +144,21 @@ fun AlbumPickerSheet(
                     },
                     modifier = Modifier.weight(1f)
                 )
-                Button(
-                    enabled = trimmed.isNotEmpty(),
-                    onClick = { onSelectAlbum(trimmed) }
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.CreateNewFolder,
-                        contentDescription = "Create album",
-                        modifier = Modifier.size(18.dp)
-                    )
+                if (allowCreate) {
+                    Button(
+                        enabled = trimmed.isNotEmpty(),
+                        onClick = { onSelectAlbum(trimmed) }
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CreateNewFolder,
+                            contentDescription = "Create album",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
 
-            if (trimmed.isNotEmpty() && !hasExactMatch) {
+            if (allowCreate && trimmed.isNotEmpty() && !hasExactMatch) {
                 Spacer(modifier = Modifier.height(10.dp))
                 Row(
                     modifier = Modifier

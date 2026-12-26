@@ -1430,6 +1430,7 @@ fun SmartGalleryApp(
                                         textBackendName = uiState.aiTextBackend,
                                         visionOptProfileName = uiState.aiVisionOptProfile,
                                         textOptProfileName = uiState.aiTextOptProfile,
+                                        availableFolders = folders.map { it.folderName },
                                         onSetActiveModel = { viewModel.setActiveAiModelId(it) },
                                         onSetScheduleMode = { viewModel.setAiIndexingScheduleMode(it) },
                                         onSetVisionBackend = { viewModel.setAiVisionBackend(it.name) },
@@ -1584,6 +1585,7 @@ fun SmartGalleryApp(
         var lastSearchFolders by remember { mutableStateOf<List<FolderSummary>>(emptyList()) }
         var lastSearchMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
         var semanticHits by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
+        var semanticStatusHint by remember { mutableStateOf<String?>(null) }
         LaunchedEffect(inSearch, uiState.activeTab, uiState.searchQuery, uiState.activeAiModelId, uiState.aiTextBackend, uiState.aiTextOptProfile) {
             val q = uiState.searchQuery.trim()
             val variant = com.smartgallery.core.ai.AiPluginRegistry.findVariant(uiState.activeAiModelId)
@@ -1592,24 +1594,47 @@ fun SmartGalleryApp(
                 !app.modelPluginManager.isVariantInstalledQuick(variant)
             ) {
                 semanticHits = emptyList()
+                semanticStatusHint = null
                 return@LaunchedEffect
             }
             delay(450L)
+            semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) "AI search…" else "Smart search…"
             val backend = com.smartgallery.core.ai.OrtBackend.entries.firstOrNull { it.name == uiState.aiTextBackend }
                 ?: com.smartgallery.core.ai.OrtBackend.DEFAULT_CPU
             val opt = com.smartgallery.core.ai.OrtOptProfile.entries.firstOrNull { it.name == uiState.aiTextOptProfile }
                 ?: com.smartgallery.core.ai.OrtOptProfile.BASIC_OPT
             val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
-            val hits = runCatching {
+            val result = runCatching {
                 val runner = com.smartgallery.core.ai.DevVerificationRunner(
                     context = context,
                     pluginManager = app.modelPluginManager,
                     runtime = app.mobileClipRuntime,
                     dao = dao
                 )
-                runner.semanticSearch(variant, q, backend, opt, topK = 24, minScore = 0.20f).map { it.media }
-            }.getOrDefault(emptyList())
-            semanticHits = hits
+                runner.semanticSearch(variant, q, backend, opt, topK = 24, minScore = 0.18f)
+            }
+            result.onSuccess { scoredHits ->
+                semanticHits = scoredHits.map { it.media }
+                semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) {
+                    if (scoredHits.isNotEmpty()) {
+                        val topScore = String.format(java.util.Locale.US, "%.3f", scoredHits.first().score)
+                        "AI search (${variant.variantLabel}): ${scoredHits.size} match(es), top $topScore"
+                    } else {
+                        "AI search (${variant.variantLabel}): 0 matches ≥ 0.18"
+                    }
+                } else if (scoredHits.isNotEmpty()) {
+                    "Smart search: ${scoredHits.size} match(es)"
+                } else {
+                    null
+                }
+            }.onFailure { err ->
+                semanticHits = emptyList()
+                semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) {
+                    "AI search error: ${err.message ?: err.javaClass.simpleName}"
+                } else {
+                    null
+                }
+            }
         }
         if (inSearch) {
             val q = uiState.searchQuery.trim()
@@ -1679,6 +1704,7 @@ fun SmartGalleryApp(
                 matchedFolders = lastSearchFolders,
                 matchedMedia = lastSearchMedia,
                 gridColumns = uiState.gridColumns,
+                statusHint = semanticStatusHint,
                 onQueryChange = { viewModel.updateSearchQuery(it) },
                 onSubmitQuery = { query ->
                     if (uiState.activeTab == GalleryTab.TIMELINE) {
@@ -2873,6 +2899,7 @@ private fun SearchOverlayScreen(
     matchedFolders: List<FolderSummary>,
     matchedMedia: List<MediaFileEntity>,
     gridColumns: Int,
+    statusHint: String? = null,
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onRemoveRecent: (String) -> Unit,
@@ -2944,6 +2971,17 @@ private fun SearchOverlayScreen(
                     quality = null,
                     config = LiquidGlassConfig(enabled = false),
                     modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+
+            if (!statusHint.isNullOrBlank()) {
+                Text(
+                    text = statusHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp)
                 )
             }
 
