@@ -1,20 +1,17 @@
 package com.smartgallery.core.storage
 
 import android.content.Context
-import com.smartgallery.SmartGalleryApplication
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 
 enum class StorageBucketId {
-    THUMBNAILS,
     MOTION_CLIPS,
     TEMP_CACHE,
     TRASH,
-    VAULT,
-    DATABASE,
-    APP_DATA
+    // Extensible: future on-demand clearable AI/smart-search embeddings bucket can be added here
+    OTHER
 }
 
 enum class StorageBucketAction {
@@ -41,10 +38,9 @@ data class StorageProfileSummary(
 )
 
 /**
- * Storage profiler inspired by Morphe-style granular breakdown & one-tap cleanup.
- *
- * Extensible: future AI models, embeddings, and query caches can be added as additional
- * [StorageBucket] entries without changing the UI layer.
+ * User-friendly storage profiler with one-tap cleanup for temporary files and trash.
+ * Non-clearable internal data (library index, app settings, and hidden Vault items) is
+ * grouped cleanly under a single [StorageBucketId.OTHER] category.
  */
 class StorageProfiler(
     private val context: Context,
@@ -54,30 +50,19 @@ class StorageProfiler(
     @Suppress("DEPRECATION")
     suspend fun computeProfile(isVaultUnlocked: Boolean): StorageProfileSummary =
         withContext(Dispatchers.IO) {
-            val imageCacheDir = File(context.cacheDir, "image_cache")
             val motionCacheDir = File(context.cacheDir, "motion_photos")
             val trashDir = trashManager.getOrCreateTrashDirectory()
             val mediaBase = context.externalMediaDirs.firstOrNull() ?: context.filesDir
             val vaultDir = File(mediaBase, "vault/.nomedia")
             val dbDir = context.getDatabasePath("smart_ai_gallery.db").parentFile
 
-            val (thumbBytes, thumbCount) = measureDirectory(imageCacheDir)
             val (motionBytes, motionCount) = measureDirectory(motionCacheDir)
-
-            // Remaining cache files (excluding image_cache & motion_photos)
-            val (tempBytes, tempCount) = measureOtherCache(
-                excluded = setOf("image_cache", "motion_photos")
-            )
-
+            val (tempBytes, tempCount) = measureOtherCache(excluded = setOf("motion_photos"))
             val (trashBytes, trashCount) = measureDirectory(trashDir, excludeNames = setOf(".nomedia"))
-            val (vaultBytes, vaultCount) = measureDirectory(vaultDir, excludeNames = setOf(".nomedia"))
-            val (dbBytes, dbCount) = if (dbDir != null) {
-                measureDirectory(dbDir)
-            } else {
-                0L to 0
-            }
 
-            // Internal app settings/jobs (DataStore, WorkManager no_backup DB, shared_prefs)
+            // Group all non-clearable data into a single "Other" bucket (never leaks hidden Vault count)
+            val (vaultBytes, _) = measureDirectory(vaultDir, excludeNames = setOf(".nomedia"))
+            val (dbBytes, _) = if (dbDir != null) measureDirectory(dbDir) else 0L to 0
             val sharedPrefsDir = File(context.dataDir, "shared_prefs")
             val excludedFromFiles = buildSet {
                 if (mediaBase == context.filesDir) {
@@ -85,26 +70,16 @@ class StorageProfiler(
                     add("trash")
                 }
             }
-            val (filesBytes, filesCount) = measureDirectory(context.filesDir, excludeDirNames = excludedFromFiles)
-            val (noBackupBytes, noBackupCount) = measureDirectory(context.noBackupFilesDir)
-            val (prefsBytes, prefsCount) = measureDirectory(sharedPrefsDir)
-            val appDataBytes = filesBytes + noBackupBytes + prefsBytes
-            val appDataCount = filesCount + noBackupCount + prefsCount
+            val (filesBytes, _) = measureDirectory(context.filesDir, excludeDirNames = excludedFromFiles)
+            val (noBackupBytes, _) = measureDirectory(context.noBackupFilesDir)
+            val (prefsBytes, _) = measureDirectory(sharedPrefsDir)
+            val otherBytes = vaultBytes + dbBytes + filesBytes + noBackupBytes + prefsBytes
 
             val buckets = listOf(
                 StorageBucket(
-                    id = StorageBucketId.THUMBNAILS,
-                    title = "Thumbnail cache",
-                    subtitle = "Rebuilt automatically as you scroll",
-                    bytes = thumbBytes,
-                    itemCount = thumbCount,
-                    colorArgb = 0xFF60A5FA,
-                    action = StorageBucketAction.CLEAR_CACHE
-                ),
-                StorageBucket(
                     id = StorageBucketId.MOTION_CLIPS,
                     title = "Motion photo clips",
-                    subtitle = "Temporary extracted playback videos",
+                    subtitle = "Temporary video clips saved while playing motion photos",
                     bytes = motionBytes,
                     itemCount = motionCount,
                     colorArgb = 0xFF34D399,
@@ -112,8 +87,8 @@ class StorageProfiler(
                 ),
                 StorageBucket(
                     id = StorageBucketId.TEMP_CACHE,
-                    title = "Other temp cache",
-                    subtitle = "App cache (OS Settings also adds code_cache & rounds)",
+                    title = "Temporary files",
+                    subtitle = "Short-term files created during browsing. Safe to clear.",
                     bytes = tempBytes,
                     itemCount = tempCount,
                     colorArgb = 0xFFFBBF24,
@@ -121,44 +96,30 @@ class StorageProfiler(
                 ),
                 StorageBucket(
                     id = StorageBucketId.TRASH,
-                    title = "Trash bin",
-                    subtitle = "Deleted permanently after 30 days",
+                    title = "Trash",
+                    subtitle = "Deleted photos and videos kept for 30 days",
                     bytes = trashBytes,
                     itemCount = trashCount,
                     colorArgb = 0xFFFB7185,
                     action = StorageBucketAction.EMPTY_TRASH
                 ),
                 StorageBucket(
-                    id = StorageBucketId.VAULT,
-                    title = "Private Vault",
-                    subtitle = if (isVaultUnlocked) "Hidden photos & videos" else "Unlock Vault to view item count",
-                    bytes = vaultBytes,
-                    itemCount = if (isVaultUnlocked) vaultCount else null,
-                    colorArgb = 0xFFA78BFA,
-                    action = StorageBucketAction.INFO_ONLY
-                ),
-                StorageBucket(
-                    id = StorageBucketId.DATABASE,
-                    title = "Database & index",
-                    subtitle = "Library metadata & WAL (future AI index appears here)",
-                    bytes = dbBytes,
-                    itemCount = dbCount,
+                    id = StorageBucketId.OTHER,
+                    title = "Other",
+                    subtitle = if (isVaultUnlocked) {
+                        "App data, library index, and Private Vault items"
+                    } else {
+                        "App data, library index, and hidden items"
+                    },
+                    bytes = otherBytes,
+                    itemCount = null,
                     colorArgb = 0xFF94A3B8,
-                    action = StorageBucketAction.INFO_ONLY
-                ),
-                StorageBucket(
-                    id = StorageBucketId.APP_DATA,
-                    title = "App settings & jobs",
-                    subtitle = "Preferences, shared_prefs & background job DB",
-                    bytes = appDataBytes,
-                    itemCount = appDataCount,
-                    colorArgb = 0xFF38BDF8,
                     action = StorageBucketAction.INFO_ONLY
                 )
             )
 
             val total = buckets.sumOf { it.bytes }
-            val reclaimable = thumbBytes + motionBytes + tempBytes
+            val reclaimable = motionBytes + tempBytes
             StorageProfileSummary(
                 totalBytes = total,
                 reclaimableCacheBytes = reclaimable,
@@ -169,12 +130,6 @@ class StorageProfiler(
 
     suspend fun clearBucket(id: StorageBucketId): Long = withContext(Dispatchers.IO) {
         when (id) {
-            StorageBucketId.THUMBNAILS -> {
-                val (bytes, _) = measureDirectory(File(context.cacheDir, "image_cache"))
-                (context.applicationContext as? SmartGalleryApplication)?.clearImageCaches()
-                deleteDirectoryContents(File(context.cacheDir, "image_cache"))
-                bytes
-            }
             StorageBucketId.MOTION_CLIPS -> {
                 val dir = File(context.cacheDir, "motion_photos")
                 val (bytes, _) = measureDirectory(dir)
@@ -182,8 +137,8 @@ class StorageProfiler(
                 bytes
             }
             StorageBucketId.TEMP_CACHE -> {
-                val (bytes, _) = measureOtherCache(setOf("image_cache", "motion_photos"))
-                deleteOtherCache(setOf("image_cache", "motion_photos"))
+                val (bytes, _) = measureOtherCache(setOf("motion_photos"))
+                deleteOtherCache(setOf("motion_photos"))
                 bytes
             }
             else -> 0L
@@ -191,8 +146,7 @@ class StorageProfiler(
     }
 
     suspend fun clearAllCaches(): Long = withContext(Dispatchers.IO) {
-        clearBucket(StorageBucketId.THUMBNAILS) +
-            clearBucket(StorageBucketId.MOTION_CLIPS) +
+        clearBucket(StorageBucketId.MOTION_CLIPS) +
             clearBucket(StorageBucketId.TEMP_CACHE)
     }
 

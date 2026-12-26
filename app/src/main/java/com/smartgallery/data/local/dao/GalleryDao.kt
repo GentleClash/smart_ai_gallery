@@ -105,6 +105,23 @@ interface GalleryDao {
 
     @Query(
         """
+        SELECT file_hash FROM media_files
+        WHERE is_private = 0 AND is_trashed = 0 AND folder_name IN (:folderNames)
+        """
+    )
+    suspend fun getMediaHashesInFolders(folderNames: List<String>): List<String>
+
+    @Query(
+        """
+        SELECT file_path FROM media_files
+        WHERE is_private = 0 AND is_trashed = 0 AND folder_name = :folderName
+        LIMIT 1
+        """
+    )
+    suspend fun getSampleFilePathInFolder(folderName: String): String?
+
+    @Query(
+        """
         SELECT 
             folder_name,
             file_path AS cover_path,

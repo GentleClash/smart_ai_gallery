@@ -795,6 +795,65 @@ class GalleryRepository(
             movedCount
         }
 
+    suspend fun renameAlbum(oldFolderName: String, newFolderName: String): Int =
+        withContext(Dispatchers.IO) {
+            val sanitized = newFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            if (sanitized.isEmpty() || sanitized == "." || sanitized == ".." || sanitized == oldFolderName) {
+                return@withContext 0
+            }
+            val hashes = dao.getMediaHashesInFolders(listOf(oldFolderName))
+            if (hashes.isEmpty()) return@withContext 0
+            val sampleParentDir = dao.getSampleFilePathInFolder(oldFolderName)?.let { File(it).parentFile }
+            val moved = moveFilesToFolderBatch(hashes, sanitized)
+            if (sampleParentDir != null && sampleParentDir.exists() && sampleParentDir.isDirectory) {
+                runCatching {
+                    if (sampleParentDir.listFiles()?.isEmpty() == true) {
+                        sampleParentDir.delete()
+                    }
+                }
+            }
+            moved
+        }
+
+    suspend fun moveAlbumsToFolder(sourceFolders: List<String>, targetFolderName: String): Int =
+        withContext(Dispatchers.IO) {
+            val sanitized = targetFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
+            if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") return@withContext 0
+            val filtered = sourceFolders.filter { it != sanitized }
+            if (filtered.isEmpty()) return@withContext 0
+            val parentDirs = filtered.mapNotNull { dao.getSampleFilePathInFolder(it)?.let { p -> File(p).parentFile } }
+            val hashes = dao.getMediaHashesInFolders(filtered)
+            if (hashes.isEmpty()) return@withContext 0
+            val moved = moveFilesToFolderBatch(hashes, sanitized)
+            parentDirs.forEach { dir ->
+                if (dir.exists() && dir.isDirectory) {
+                    runCatching {
+                        if (dir.listFiles()?.isEmpty() == true) dir.delete()
+                    }
+                }
+            }
+            moved
+        }
+
+    suspend fun trashAlbums(folderNames: List<String>): TrashOperationResult =
+        withContext(Dispatchers.IO) {
+            if (folderNames.isEmpty()) return@withContext TrashOperationResult.Success(0)
+            val parentDirs = folderNames.mapNotNull { dao.getSampleFilePathInFolder(it)?.let { p -> File(p).parentFile } }
+            val hashes = dao.getMediaHashesInFolders(folderNames)
+            if (hashes.isEmpty()) return@withContext TrashOperationResult.Success(0)
+            val result = trashManager.moveToTrash(hashes)
+            if (result is TrashOperationResult.Success && result.affectedCount > 0) {
+                parentDirs.forEach { dir ->
+                    if (dir.exists() && dir.isDirectory) {
+                        runCatching {
+                            if (dir.listFiles()?.isEmpty() == true) dir.delete()
+                        }
+                    }
+                }
+            }
+            result
+        }
+
     suspend fun renameFile(fileHash: String, newFileName: String): Boolean =
         withContext(Dispatchers.IO) {
             val sanitized = newFileName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")

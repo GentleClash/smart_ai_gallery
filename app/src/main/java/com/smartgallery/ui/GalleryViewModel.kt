@@ -62,6 +62,7 @@ data class GalleryUiState(
     val hideBarsOnScroll: Boolean = false,
     val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
     val selectedFolder: String? = null,
+    val selectedFolders: Set<String> = emptySet(),
     val highlightedFileHash: String? = null,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
@@ -172,6 +173,7 @@ class GalleryViewModel(
                 activeTab = tab,
                 librarySection = if (tab == GalleryTab.LIBRARY) LibrarySection.HOME else it.librarySection,
                 selectedFolder = if (tab != GalleryTab.FOLDERS) null else it.selectedFolder,
+                selectedFolders = emptySet(),
                 highlightedFileHash = null,
                 selectedHashes = emptySet(),
                 isSearchActive = if (tab != GalleryTab.TIMELINE) false else it.isSearchActive,
@@ -185,6 +187,7 @@ class GalleryViewModel(
             it.copy(
                 activeTab = GalleryTab.LIBRARY,
                 librarySection = section,
+                selectedFolders = emptySet(),
                 highlightedFileHash = null,
                 selectedHashes = emptySet()
             )
@@ -243,6 +246,124 @@ class GalleryViewModel(
         updateLiquidGlassConfig(LiquidGlassConfig(), persist = true)
     }
 
+    suspend fun exportSettingsJson(): String = appPreferences.exportSettingsJson()
+
+    fun importSettingsJson(rawJson: String) {
+        viewModelScope.launch {
+            val result = appPreferences.importSettingsJson(rawJson)
+            result.onSuccess { imported ->
+                _uiState.update {
+                    it.copy(
+                        autoLockVaultOnMinimize = imported.autoLockVaultOnMinimize,
+                        gridColumns = imported.defaultGridColumns,
+                        themeMode = imported.themeMode,
+                        trueDarkAmoled = imported.trueDarkAmoled,
+                        hideBarsOnScroll = imported.hideBarsOnScroll,
+                        liquidGlass = imported.liquidGlass,
+                        statusBannerMessage = "Settings imported"
+                    )
+                }
+            }.onFailure {
+                _uiState.update {
+                    it.copy(statusBannerMessage = "Could not import settings file")
+                }
+            }
+        }
+    }
+
+    fun showStatusMessage(message: String) {
+        _uiState.update { it.copy(statusBannerMessage = message) }
+    }
+
+    fun toggleFolderSelection(folderName: String) {
+        _uiState.update { state ->
+            val next = if (folderName in state.selectedFolders) {
+                state.selectedFolders - folderName
+            } else {
+                state.selectedFolders + folderName
+            }
+            state.copy(selectedFolders = next, selectedHashes = emptySet())
+        }
+    }
+
+    fun selectAllFolders(allFolders: List<FolderSummary>) {
+        val allNames = allFolders.map { it.folderName }.toSet()
+        _uiState.update { state ->
+            val next = if (state.selectedFolders.size == allNames.size && allNames.isNotEmpty()) {
+                emptySet()
+            } else {
+                allNames
+            }
+            state.copy(selectedFolders = next)
+        }
+    }
+
+    fun clearFolderSelection() {
+        _uiState.update { it.copy(selectedFolders = emptySet()) }
+    }
+
+    fun renameSelectedAlbum(newName: String) {
+        val oldName = _uiState.value.selectedFolders.singleOrNull() ?: return
+        val clean = newName.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val moved = repository.renameAlbum(oldName, clean)
+            _uiState.update {
+                it.copy(
+                    selectedFolders = emptySet(),
+                    statusBannerMessage = if (moved > 0) "Renamed album to $clean" else "Could not rename album"
+                )
+            }
+        }
+    }
+
+    fun moveSelectedAlbumsToFolder(targetFolder: String) {
+        val sources = _uiState.value.selectedFolders.toList()
+        val clean = targetFolder.trim()
+        if (sources.isEmpty() || clean.isEmpty()) return
+        viewModelScope.launch {
+            val moved = repository.moveAlbumsToFolder(sources, clean)
+            _uiState.update {
+                it.copy(
+                    selectedFolders = emptySet(),
+                    statusBannerMessage = if (moved > 0) {
+                        "Moved $moved item${if (moved == 1) "" else "s"} to $clean"
+                    } else {
+                        "Nothing moved"
+                    }
+                )
+            }
+        }
+    }
+
+    fun trashSelectedAlbums() {
+        val targets = _uiState.value.selectedFolders.toList()
+        if (targets.isEmpty()) return
+        viewModelScope.launch {
+            when (val result = repository.trashAlbums(targets)) {
+                is TrashOperationResult.Success -> _uiState.update {
+                    it.copy(
+                        selectedFolders = emptySet(),
+                        statusBannerMessage = if (result.affectedCount > 0) {
+                            "Moved ${result.affectedCount} item${if (result.affectedCount == 1) "" else "s"} to Trash"
+                        } else {
+                            "No album items moved to Trash"
+                        }
+                    )
+                }
+                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                    it.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = "Allow storage access to delete files."
+                    )
+                }
+                is TrashOperationResult.Failed -> _uiState.update {
+                    it.copy(statusBannerMessage = result.reason)
+                }
+            }
+        }
+    }
+
     fun updateSearchQuery(query: String) {
         _uiState.update { it.copy(searchQuery = query) }
     }
@@ -273,6 +394,7 @@ class GalleryViewModel(
             it.copy(
                 activeTab = GalleryTab.FOLDERS,
                 selectedFolder = folderName,
+                selectedFolders = emptySet(),
                 highlightedFileHash = null,
                 selectedHashes = emptySet()
             )

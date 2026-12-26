@@ -11,6 +11,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -44,10 +45,7 @@ val LIQUID_GLASS_TINT_PRESETS: List<LiquidGlassTintPreset> = listOf(
 )
 
 /**
- * Full customizable configuration for floating Liquid Glass chrome.
- *
- * Defaults are tuned for genuine curved lens refraction (low blur, light tint),
- * avoiding the flat blurred look of heavy tint + high Gaussian blur.
+ * Customizable configuration for floating Liquid Glass surfaces.
  */
 data class LiquidGlassConfig(
     val enabled: Boolean = true,
@@ -85,6 +83,38 @@ data class AppSettingsState(
     val recentSearches: List<String> = emptyList()
 )
 
+@Serializable
+data class ExportedLiquidGlassSettings(
+    val enabled: Boolean = true,
+    val quality: String = LiquidGlassQuality.BALANCED.name,
+    val tintColorHex: Long = 0xFF141820L,
+    val tintOpacity: Float = 0.14f,
+    val blurDp: Float = 0.5f,
+    val lightEdgeEnabled: Boolean = true,
+    val navCornerRound: Boolean = true,
+    val holdDragTabs: Boolean = true,
+    val detachSearchButton: Boolean = false,
+    val viewerControlsLiquidGlass: Boolean = false,
+    val navBottomMarginDp: Float = 12f,
+    val navHeightDp: Float = 62f,
+    val navWidthPercent: Float = 0.92f,
+    val navButtonSpacingDp: Float = 4f
+)
+
+/**
+ * Portable JSON backup format for app preferences (excludes private keys, Vault PIN, and search history).
+ */
+@Serializable
+data class ExportedAppSettings(
+    val schemaVersion: Int = 1,
+    val autoLockVaultOnMinimize: Boolean = true,
+    val defaultGridColumns: Int = 3,
+    val themeMode: String = AppThemeMode.DARK.name,
+    val trueDarkAmoled: Boolean = false,
+    val hideBarsOnScroll: Boolean = false,
+    val liquidGlass: ExportedLiquidGlassSettings = ExportedLiquidGlassSettings()
+)
+
 /**
  * Persistent user settings backed by Jetpack DataStore.
  */
@@ -115,7 +145,11 @@ class AppPreferences(private val context: Context) {
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_search_queries")
         private val KEY_MOTION_PHOTO_BACKFILL_V1 = booleanPreferencesKey("motion_photo_backfill_v1")
 
-        private val json = Json { ignoreUnknownKeys = true }
+        private val json = Json {
+            ignoreUnknownKeys = true
+            prettyPrint = true
+            encodeDefaults = true
+        }
     }
 
     val settings: Flow<AppSettingsState> = context.appSettingsDataStore.data.map { prefs ->
@@ -160,6 +194,94 @@ class AppPreferences(private val context: Context) {
                 navButtonSpacingDp = prefs[KEY_LG_NAV_BUTTON_SPACING] ?: defaults.navButtonSpacingDp
             ).normalized(),
             recentSearches = parsedRecent
+        )
+    }
+
+    suspend fun exportSettingsJson(): String {
+        val current = settings.first()
+        val lg = current.liquidGlass.normalized()
+        val payload = ExportedAppSettings(
+            schemaVersion = 1,
+            autoLockVaultOnMinimize = current.autoLockVaultOnMinimize,
+            defaultGridColumns = current.defaultGridColumns,
+            themeMode = current.themeMode.name,
+            trueDarkAmoled = current.trueDarkAmoled,
+            hideBarsOnScroll = current.hideBarsOnScroll,
+            liquidGlass = ExportedLiquidGlassSettings(
+                enabled = lg.enabled,
+                quality = lg.quality.name,
+                tintColorHex = lg.tintColorHex,
+                tintOpacity = lg.tintOpacity,
+                blurDp = lg.blurDp,
+                lightEdgeEnabled = lg.lightEdgeEnabled,
+                navCornerRound = lg.navCornerRound,
+                holdDragTabs = lg.holdDragTabs,
+                detachSearchButton = lg.detachSearchButton,
+                viewerControlsLiquidGlass = lg.viewerControlsLiquidGlass,
+                navBottomMarginDp = lg.navBottomMarginDp,
+                navHeightDp = lg.navHeightDp,
+                navWidthPercent = lg.navWidthPercent,
+                navButtonSpacingDp = lg.navButtonSpacingDp
+            )
+        )
+        return json.encodeToString(payload)
+    }
+
+    suspend fun importSettingsJson(rawJson: String): Result<AppSettingsState> = runCatching {
+        val parsed = json.decodeFromString<ExportedAppSettings>(rawJson)
+        val parsedTheme = AppThemeMode.entries.firstOrNull { it.name == parsed.themeMode }
+            ?: AppThemeMode.DARK
+        val parsedQuality = LiquidGlassQuality.entries.firstOrNull { it.name == parsed.liquidGlass.quality }
+            ?: LiquidGlassQuality.BALANCED
+        val allowedTints = LIQUID_GLASS_TINT_PRESETS.map { it.argbHex }.toSet()
+        val tintHex = parsed.liquidGlass.tintColorHex.takeIf { it in allowedTints } ?: 0xFF141820L
+        val lg = LiquidGlassConfig(
+            enabled = parsed.liquidGlass.enabled,
+            quality = parsedQuality,
+            tintColorHex = tintHex,
+            tintOpacity = parsed.liquidGlass.tintOpacity,
+            blurDp = parsed.liquidGlass.blurDp,
+            lightEdgeEnabled = parsed.liquidGlass.lightEdgeEnabled,
+            navCornerRound = parsed.liquidGlass.navCornerRound,
+            holdDragTabs = parsed.liquidGlass.holdDragTabs,
+            detachSearchButton = parsed.liquidGlass.detachSearchButton,
+            viewerControlsLiquidGlass = parsed.liquidGlass.viewerControlsLiquidGlass,
+            navBottomMarginDp = parsed.liquidGlass.navBottomMarginDp,
+            navHeightDp = parsed.liquidGlass.navHeightDp,
+            navWidthPercent = parsed.liquidGlass.navWidthPercent,
+            navButtonSpacingDp = parsed.liquidGlass.navButtonSpacingDp
+        ).normalized()
+        val cols = parsed.defaultGridColumns.coerceIn(2, 6)
+
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AUTO_LOCK_VAULT] = parsed.autoLockVaultOnMinimize
+            prefs[KEY_DEFAULT_COLUMNS] = cols
+            prefs[KEY_THEME_MODE] = parsedTheme.name
+            prefs[KEY_TRUE_DARK_AMOLED] = parsed.trueDarkAmoled
+            prefs[KEY_HIDE_BARS_ON_SCROLL] = parsed.hideBarsOnScroll
+            prefs[KEY_LIQUID_GLASS_ENABLED] = lg.enabled
+            prefs[KEY_LIQUID_GLASS_QUALITY] = lg.quality.name
+            prefs[KEY_LG_TINT_COLOR] = lg.tintColorHex
+            prefs[KEY_LG_TINT_OPACITY] = lg.tintOpacity
+            prefs[KEY_LG_BLUR_DP] = lg.blurDp
+            prefs[KEY_LG_LIGHT_EDGE] = lg.lightEdgeEnabled
+            prefs[KEY_LG_NAV_CORNER_ROUND] = lg.navCornerRound
+            prefs[KEY_LG_HOLD_DRAG_TABS] = lg.holdDragTabs
+            prefs[KEY_LG_DETACH_SEARCH] = lg.detachSearchButton
+            prefs[KEY_LG_VIEWER_CONTROLS] = lg.viewerControlsLiquidGlass
+            prefs[KEY_LG_NAV_BOTTOM_MARGIN] = lg.navBottomMarginDp
+            prefs[KEY_LG_NAV_HEIGHT] = lg.navHeightDp
+            prefs[KEY_LG_NAV_WIDTH_PERCENT] = lg.navWidthPercent
+            prefs[KEY_LG_NAV_BUTTON_SPACING] = lg.navButtonSpacingDp
+        }
+
+        AppSettingsState(
+            autoLockVaultOnMinimize = parsed.autoLockVaultOnMinimize,
+            defaultGridColumns = cols,
+            themeMode = parsedTheme,
+            trueDarkAmoled = parsed.trueDarkAmoled,
+            hideBarsOnScroll = parsed.hideBarsOnScroll,
+            liquidGlass = lg
         )
     }
 

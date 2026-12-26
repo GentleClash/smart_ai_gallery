@@ -207,6 +207,7 @@ fun DeepZoomMediaViewer(
     var renameInput by remember(media.filePath) { mutableStateOf(file.nameWithoutExtension) }
     var showTechnicalDetails by remember { mutableStateOf(false) }
     var showTrashConfirm by remember { mutableStateOf(false) }
+    var showVaultConfirm by remember { mutableStateOf(false) }
 
     Box(
         modifier = Modifier
@@ -559,7 +560,7 @@ fun DeepZoomMediaViewer(
                     label = if (media.isPrivate == 0) "Move to Private Vault" else "Remove from Private Vault",
                     onClick = {
                         showMoreSheet = false
-                        if (media.isPrivate == 0) onMoveToVault(media) else onRestoreFromVault(media)
+                        if (media.isPrivate == 0) showVaultConfirm = true else onRestoreFromVault(media)
                     }
                 )
                 SheetActionRow(
@@ -802,6 +803,29 @@ fun DeepZoomMediaViewer(
             },
             dismissButton = {
                 TextButton(onClick = { showTrashConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showVaultConfirm) {
+        AlertDialog(
+            onDismissRequest = { showVaultConfirm = false },
+            title = { Text("Move to Private Vault?") },
+            text = { Text("This item will be hidden from the gallery and other apps until you restore it from Private Vault.") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showVaultConfirm = false
+                        onMoveToVault(media)
+                    }
+                ) {
+                    Text("Move to Vault")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showVaultConfirm = false }) {
                     Text("Cancel")
                 }
             }

@@ -87,7 +87,6 @@ import coil3.size.Precision
 import com.smartgallery.data.local.entity.MediaFileEntity
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -666,14 +665,40 @@ private fun findMediaEntryIndexAt(
     entries: List<GridEntry>,
     position: Offset
 ): Int? {
+    val layoutInfo = gridState.layoutInfo
     val px = position.x.toInt()
-    val py = position.y.toInt()
-    val item = gridState.layoutInfo.visibleItemsInfo.firstOrNull { info ->
+    val py = position.y.toInt() - layoutInfo.beforeContentPadding
+    val visible = layoutInfo.visibleItemsInfo
+    if (visible.isEmpty()) return null
+
+    val exact = visible.firstOrNull { info ->
         px in info.offset.x until (info.offset.x + info.size.width) &&
             py in info.offset.y until (info.offset.y + info.size.height)
-    } ?: return null
-    val idx = item.index
-    return if (idx in entries.indices && entries[idx] is GridEntry.MediaItem) idx else null
+    }
+    if (exact != null) {
+        val idx = exact.index
+        return if (idx in entries.indices && entries[idx] is GridEntry.MediaItem) idx else null
+    }
+
+    // Fallback when gliding across a thin 2.dp cell gap: snap to nearest visible MediaItem
+    var bestIdx: Int? = null
+    var bestDistSq = Long.MAX_VALUE
+    for (info in visible) {
+        val idx = info.index
+        if (idx !in entries.indices || entries[idx] !is GridEntry.MediaItem) continue
+        val cx = info.offset.x + info.size.width / 2
+        val cy = info.offset.y + info.size.height / 2
+        val dx = (px - cx).toLong()
+        val dy = (py - cy).toLong()
+        if (py in (info.offset.y - 16)..(info.offset.y + info.size.height + 16)) {
+            val dSq = dx * dx + dy * dy
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq
+                bestIdx = idx
+            }
+        }
+    }
+    return bestIdx
 }
 
 private fun computeRangeSelection(

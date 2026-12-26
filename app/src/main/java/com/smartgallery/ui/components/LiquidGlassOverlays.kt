@@ -2,14 +2,11 @@ package com.smartgallery.ui.components
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -23,7 +20,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -35,15 +31,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
@@ -53,19 +47,18 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.outlined.FavoriteBorder
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -80,7 +73,7 @@ import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.settings.LiquidGlassQuality
 
 private val GlassActivePill = Color(0xFF93C5FD).copy(alpha = 0.28f)
-private const val SHEET_EXTRA_TINT_OPACITY = 0.24f
+private const val MENU_EXTRA_TINT_OPACITY = 0.24f
 
 @Composable
 private fun isLightAppBackdrop(): Boolean = MaterialTheme.colorScheme.background.luminance() > 0.5f
@@ -227,13 +220,7 @@ fun LiquidGlassTopBarPill(
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = fgColor)
                             }
                         }
-                        // On Photos tab, entire area from left edge up to 3-dot menu opens search
-                        val searchHitModifier = if (showSearchButton && !showDetachedCircle) {
-                            Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .clickable(onClick = onOpenSearch)
-                        } else if (showSearchButton) {
+                        val searchHitModifier = if (showSearchButton) {
                             Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
@@ -302,7 +289,6 @@ fun LiquidGlassTopBarPill(
 
 /**
  * Compact horizontal recent search keywords strip (max 5 cached keywords).
- * Uses Liquid Glass pills when active, or standard Material 3 chips otherwise.
  */
 @Composable
 fun RecentSearchChipsStrip(
@@ -402,7 +388,7 @@ fun RecentSearchChipsStrip(
 }
 
 /**
- * Floating Liquid Glass selection action pill (replaces bottom nav while multi-selecting).
+ * Floating Liquid Glass selection action pill for selected photos/videos.
  */
 @Composable
 fun LiquidGlassSelectionActionPill(
@@ -458,6 +444,74 @@ fun LiquidGlassSelectionActionPill(
     }
 }
 
+/**
+ * Floating Liquid Glass action pill for whole-album selection (Rename, Move, Delete to Trash).
+ */
+@Composable
+fun LiquidGlassAlbumActionPill(
+    backdrop: Backdrop,
+    quality: LiquidGlassQuality,
+    config: LiquidGlassConfig,
+    canRename: Boolean,
+    onRename: () -> Unit,
+    onMove: () -> Unit,
+    onDelete: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isLightBackdrop = isLightAppBackdrop()
+    val useDarkFg = isLightGlassSurface(config, isLightBackdrop = isLightBackdrop)
+    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color.White.copy(alpha = 0.88f)
+
+    LiquidGlassContainer(
+        shape = RoundedCornerShape(percent = if (config.navCornerRound) 50 else 30),
+        backdrop = backdrop,
+        quality = quality,
+        config = config,
+        refractionHeight = (config.navHeightDp * 0.28f).dp,
+        refractionAmount = (config.navHeightDp * 0.44f).dp,
+        shadowRadius = 20.dp,
+        modifier = modifier
+            .navigationBarsPadding()
+            .padding(bottom = config.navBottomMarginDp.dp)
+            .fillMaxWidth(config.navWidthPercent)
+            .height(config.navHeightDp.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(config.navButtonSpacingDp.dp)
+        ) {
+            GlassActionItem(
+                selected = false,
+                icon = Icons.Default.DriveFileRenameOutline,
+                label = "Rename",
+                fgColor = fgColor,
+                enabled = canRename,
+                onClick = onRename,
+                modifier = Modifier.weight(1f)
+            )
+            GlassActionItem(
+                selected = false,
+                icon = Icons.AutoMirrored.Filled.DriveFileMove,
+                label = "Move",
+                fgColor = fgColor,
+                onClick = onMove,
+                modifier = Modifier.weight(1f)
+            )
+            GlassActionItem(
+                selected = false,
+                icon = Icons.Default.DeleteOutline,
+                label = "Delete",
+                fgColor = MaterialTheme.colorScheme.tertiary,
+                onClick = onDelete,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
+}
+
 @Composable
 private fun GlassActionItem(
     selected: Boolean,
@@ -465,13 +519,15 @@ private fun GlassActionItem(
     label: String,
     fgColor: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true
 ) {
     Column(
         modifier = modifier
+            .alpha(if (enabled) 1f else 0.38f)
             .clip(RoundedCornerShape(24.dp))
             .background(if (selected) GlassActivePill else Color.Transparent)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
@@ -494,8 +550,7 @@ private fun GlassActionItem(
 }
 
 /**
- * Contextual overflow menu rendered in-window over the shared [Backdrop] so it genuinely refracts
- * the gallery behind it (standard Android DropdownMenu popup windows cannot read LayerBackdrop).
+ * Contextual overflow menu rendered in-window over the shared [Backdrop].
  */
 @Composable
 fun LiquidGlassOverflowMenu(
@@ -513,7 +568,7 @@ fun LiquidGlassOverflowMenu(
         BackHandler(onBack = onDismiss)
     }
     val isLightBackdrop = isLightAppBackdrop()
-    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
+    val useDarkFg = isLightGlassSurface(config, extraOpacity = MENU_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
     val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
     val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
 
@@ -543,7 +598,7 @@ fun LiquidGlassOverflowMenu(
                 backdrop = backdrop,
                 quality = quality,
                 config = config,
-                extraTintOpacity = SHEET_EXTRA_TINT_OPACITY,
+                extraTintOpacity = MENU_EXTRA_TINT_OPACITY,
                 refractionHeight = 16.dp,
                 refractionAmount = 22.dp,
                 shadowRadius = 22.dp,
@@ -638,210 +693,5 @@ private fun GlassMenuRow(
             style = MaterialTheme.typography.bodyMedium,
             color = fgColor
         )
-    }
-}
-
-/**
- * In-window Liquid Glass confirmation dialog (truly refracts the gallery behind it).
- */
-@Composable
-fun LiquidGlassConfirmDialog(
-    backdrop: Backdrop,
-    quality: LiquidGlassQuality,
-    config: LiquidGlassConfig,
-    title: String,
-    message: String,
-    confirmLabel: String,
-    onConfirm: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    BackHandler(onBack = onDismiss)
-    val isLightBackdrop = isLightAppBackdrop()
-    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
-    val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.34f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        LiquidGlassContainer(
-            shape = RoundedCornerShape(26.dp),
-            backdrop = backdrop,
-            quality = quality,
-            config = config,
-            extraTintOpacity = SHEET_EXTRA_TINT_OPACITY,
-            refractionHeight = 18.dp,
-            refractionAmount = 26.dp,
-            shadowRadius = 24.dp,
-            modifier = Modifier
-                .padding(horizontal = 28.dp)
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-        ) {
-            Column(modifier = Modifier.padding(22.dp)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = fgColor
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = mutedColor
-                )
-                Spacer(modifier = Modifier.height(18.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text("Cancel")
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(onClick = onConfirm) {
-                        Text(confirmLabel)
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * In-window Liquid Glass bottom sheet for batch Move to album with animated entrance.
- */
-@Composable
-fun LiquidGlassMoveSheet(
-    backdrop: Backdrop,
-    quality: LiquidGlassQuality,
-    config: LiquidGlassConfig,
-    selectedCount: Int,
-    folderInput: String,
-    destinations: List<String>,
-    onFolderInputChange: (String) -> Unit,
-    onCreateAndMove: (String) -> Unit,
-    onSelectDestination: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    BackHandler(onBack = onDismiss)
-    val sheetState = remember { MutableTransitionState(false).apply { targetState = true } }
-    val isLightBackdrop = isLightAppBackdrop()
-    val useDarkFg = isLightGlassSurface(config, extraOpacity = SHEET_EXTRA_TINT_OPACITY, isLightBackdrop = isLightBackdrop)
-    val fgColor = if (useDarkFg) Color(0xFF0F172A) else Color(0xFFF4F4F5)
-    val mutedColor = if (useDarkFg) Color(0xFF334155) else Color(0xFFD4D4D8)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.34f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss
-            ),
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        AnimatedVisibility(
-            visibleState = sheetState,
-            enter = fadeIn(tween(150)) + slideInVertically(tween(220)) { it / 2 },
-            exit = fadeOut(tween(140)) + slideOutVertically(tween(180)) { it / 2 }
-        ) {
-            LiquidGlassContainer(
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                backdrop = backdrop,
-                quality = quality,
-                config = config,
-                extraTintOpacity = SHEET_EXTRA_TINT_OPACITY,
-                refractionHeight = 18.dp,
-                refractionAmount = 26.dp,
-                shadowRadius = 24.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 460.dp)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = {}
-                    )
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp, vertical = 20.dp)
-                ) {
-                    Text(
-                        text = "Move $selectedCount item${if (selectedCount == 1) "" else "s"} to album",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = fgColor
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = folderInput,
-                            onValueChange = onFolderInputChange,
-                            label = { Text("New album name") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(
-                            enabled = folderInput.isNotBlank(),
-                            onClick = { onCreateAndMove(folderInput.trim()) }
-                        ) {
-                            Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                    }
-                    if (destinations.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(12.dp))
-                        Text(
-                            text = "Existing albums",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = mutedColor,
-                            modifier = Modifier.padding(bottom = 4.dp)
-                        )
-                        destinations.forEach { folder ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { onSelectDestination(folder) }
-                                    .padding(vertical = 12.dp, horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FolderOpen,
-                                    contentDescription = null,
-                                    tint = mutedColor
-                                )
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Text(
-                                    text = folder,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = fgColor
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
     }
 }
