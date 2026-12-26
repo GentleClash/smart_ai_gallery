@@ -14,10 +14,10 @@ android {
 
     defaultConfig {
         applicationId = "com.smartgallery"
-        minSdk = 26
+        minSdk = 31
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.1.2"
+        versionCode = 4
+        versionName = "0.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -113,6 +113,7 @@ dependencies {
     implementation(libs.androidx.material3)
     implementation(libs.androidx.material.icons.extended)
     implementation(libs.androidx.navigation.compose)
+    implementation(libs.kyant.backdrop)
 
     // Room & SQLCipher (Vault & Hash-Persistent Schema)
     implementation(libs.androidx.room.runtime)

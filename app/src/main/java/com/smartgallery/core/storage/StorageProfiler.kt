@@ -13,7 +13,8 @@ enum class StorageBucketId {
     TEMP_CACHE,
     TRASH,
     VAULT,
-    DATABASE
+    DATABASE,
+    APP_DATA
 }
 
 enum class StorageBucketAction {
@@ -76,6 +77,20 @@ class StorageProfiler(
                 0L to 0
             }
 
+            // Internal app settings/jobs (DataStore, WorkManager no_backup DB, shared_prefs)
+            val sharedPrefsDir = File(context.dataDir, "shared_prefs")
+            val excludedFromFiles = buildSet {
+                if (mediaBase == context.filesDir) {
+                    add("vault")
+                    add("trash")
+                }
+            }
+            val (filesBytes, filesCount) = measureDirectory(context.filesDir, excludeDirNames = excludedFromFiles)
+            val (noBackupBytes, noBackupCount) = measureDirectory(context.noBackupFilesDir)
+            val (prefsBytes, prefsCount) = measureDirectory(sharedPrefsDir)
+            val appDataBytes = filesBytes + noBackupBytes + prefsBytes
+            val appDataCount = filesCount + noBackupCount + prefsCount
+
             val buckets = listOf(
                 StorageBucket(
                     id = StorageBucketId.THUMBNAILS,
@@ -98,7 +113,7 @@ class StorageProfiler(
                 StorageBucket(
                     id = StorageBucketId.TEMP_CACHE,
                     title = "Other temp cache",
-                    subtitle = "Miscellaneous regenerable app cache",
+                    subtitle = "App cache (OS Settings also adds code_cache & rounds)",
                     bytes = tempBytes,
                     itemCount = tempCount,
                     colorArgb = 0xFFFBBF24,
@@ -125,10 +140,19 @@ class StorageProfiler(
                 StorageBucket(
                     id = StorageBucketId.DATABASE,
                     title = "Database & index",
-                    subtitle = "Library metadata (future AI index & cache will appear here)",
+                    subtitle = "Library metadata & WAL (future AI index appears here)",
                     bytes = dbBytes,
                     itemCount = dbCount,
                     colorArgb = 0xFF94A3B8,
+                    action = StorageBucketAction.INFO_ONLY
+                ),
+                StorageBucket(
+                    id = StorageBucketId.APP_DATA,
+                    title = "App settings & jobs",
+                    subtitle = "Preferences, shared_prefs & background job DB",
+                    bytes = appDataBytes,
+                    itemCount = appDataCount,
+                    colorArgb = 0xFF38BDF8,
                     action = StorageBucketAction.INFO_ONLY
                 )
             )
@@ -174,17 +198,20 @@ class StorageProfiler(
 
     private fun measureDirectory(
         dir: File,
-        excludeNames: Set<String> = emptySet()
+        excludeNames: Set<String> = emptySet(),
+        excludeDirNames: Set<String> = emptySet()
     ): Pair<Long, Int> {
         if (!dir.exists()) return 0L to 0
         var totalBytes = 0L
         var fileCount = 0
-        dir.walkTopDown().forEach { file ->
-            if (file.isFile && file.name !in excludeNames) {
-                totalBytes += file.length()
-                fileCount++
+        dir.walkTopDown()
+            .onEnter { sub -> sub == dir || sub.name !in excludeDirNames }
+            .forEach { file ->
+                if (file.isFile && file.name !in excludeNames) {
+                    totalBytes += file.length()
+                    fileCount++
+                }
             }
-        }
         return totalBytes to fileCount
     }
 

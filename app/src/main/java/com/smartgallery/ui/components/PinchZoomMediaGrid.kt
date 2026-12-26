@@ -126,6 +126,8 @@ fun PinchZoomMediaGrid(
     selectionMode: Boolean = selectedHashes.isNotEmpty(),
     onSelectionChanged: ((Set<String>) -> Unit)? = null,
     onMediaLoadError: ((MediaFileEntity) -> Unit)? = null,
+    topContentPadding: androidx.compose.ui.unit.Dp = 0.dp,
+    bottomContentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     emptyTitle: String = "No photos or videos yet",
     emptySubtitle: String = "Your media will appear here once storage access is granted."
 ) {
@@ -335,7 +337,7 @@ fun PinchZoomMediaGrid(
                     state = gridState,
                     userScrollEnabled = !isDragSelecting && !isDraggingScrollbar,
                     columns = GridCells.Fixed(columns.coerceIn(2, 6)),
-                    contentPadding = PaddingValues(bottom = 12.dp),
+                    contentPadding = PaddingValues(top = topContentPadding, bottom = bottomContentPadding),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                     modifier = Modifier.fillMaxSize()
@@ -410,7 +412,9 @@ fun PinchZoomMediaGrid(
                 gridState = gridState,
                 entries = entries,
                 onDraggingChanged = { isDraggingScrollbar = it },
-                modifier = Modifier.align(Alignment.CenterEnd)
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(top = topContentPadding, bottom = bottomContentPadding)
             )
         }
     }

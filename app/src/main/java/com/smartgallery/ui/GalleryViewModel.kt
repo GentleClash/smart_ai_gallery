@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.smartgallery.core.security.VaultAuthManager
 import com.smartgallery.core.settings.AppPreferences
+import com.smartgallery.core.settings.LiquidGlassQuality
 import com.smartgallery.core.storage.StorageBucketId
 import com.smartgallery.core.storage.StorageProfileSummary
 import com.smartgallery.core.storage.StorageProfiler
@@ -54,6 +55,8 @@ data class GalleryUiState(
     val librarySection: LibrarySection = LibrarySection.HOME,
     val gridColumns: Int = 3,
     val autoLockVaultOnMinimize: Boolean = true,
+    val liquidGlassEnabled: Boolean = true,
+    val liquidGlassQuality: LiquidGlassQuality = LiquidGlassQuality.BALANCED,
     val selectedFolder: String? = null,
     val highlightedFileHash: String? = null,
     val searchQuery: String = "",
@@ -144,7 +147,9 @@ class GalleryViewModel(
                 _uiState.update {
                     it.copy(
                         autoLockVaultOnMinimize = prefs.autoLockVaultOnMinimize,
-                        gridColumns = prefs.defaultGridColumns
+                        gridColumns = prefs.defaultGridColumns,
+                        liquidGlassEnabled = prefs.liquidGlassEnabled,
+                        liquidGlassQuality = prefs.liquidGlassQuality
                     )
                 }
             }
@@ -199,6 +204,16 @@ class GalleryViewModel(
     fun setAutoLockVaultOnMinimize(enabled: Boolean) {
         _uiState.update { it.copy(autoLockVaultOnMinimize = enabled) }
         viewModelScope.launch { appPreferences.setAutoLockVaultOnMinimize(enabled) }
+    }
+
+    fun setLiquidGlassEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(liquidGlassEnabled = enabled) }
+        viewModelScope.launch { appPreferences.setLiquidGlassEnabled(enabled) }
+    }
+
+    fun setLiquidGlassQuality(quality: LiquidGlassQuality) {
+        _uiState.update { it.copy(liquidGlassQuality = quality) }
+        viewModelScope.launch { appPreferences.setLiquidGlassQuality(quality) }
     }
 
     fun updateSearchQuery(query: String) {
