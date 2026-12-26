@@ -793,6 +793,61 @@ class GalleryRepository(
             true
         }
 
+    suspend fun getFolderMapForHashes(fileHashes: List<String>): Map<String, String> =
+        withContext(Dispatchers.IO) {
+            val map = LinkedHashMap<String, String>()
+            for (hash in fileHashes) {
+                dao.getMediaByHash(hash)?.let { map[hash] = it.folderName }
+            }
+            map
+        }
+
+    suspend fun getMediaHashesInFolders(folderNames: List<String>): List<String> =
+        withContext(Dispatchers.IO) {
+            if (folderNames.isEmpty()) emptyList() else dao.getMediaHashesInFolders(folderNames)
+        }
+
+    suspend fun undoMoveToPreviousFolders(previousFoldersByHash: Map<String, String>): Int =
+        withContext(Dispatchers.IO) {
+            var restored = 0
+            val pathsToScan = ArrayList<String>(previousFoldersByHash.size * 2)
+            for ((hash, folder) in previousFoldersByHash) {
+                if (moveFileToFolder(hash, folder, pathsToScan)) {
+                    restored++
+                }
+            }
+            if (pathsToScan.isNotEmpty()) {
+                MediaScannerConnection.scanFile(context, pathsToScan.toTypedArray(), null, null)
+            }
+            restored
+        }
+
+    /**
+     * Deletes exact newly-created copy files/rows when the user taps Undo right after Copy/Duplicate.
+     * Never modifies original files.
+     */
+    suspend fun deleteCreatedCopiesUndo(copyRowKeys: List<String>): Int =
+        withContext(Dispatchers.IO) {
+            if (copyRowKeys.isEmpty()) return@withContext 0
+            val removedPaths = ArrayList<String>(copyRowKeys.size)
+            val removedKeys = ArrayList<String>(copyRowKeys.size)
+            for (key in copyRowKeys) {
+                val media = dao.getMediaByHash(key) ?: continue
+                val file = File(media.filePath)
+                if (!file.exists() || runCatching { file.delete() }.getOrDefault(false)) {
+                    removedPaths.add(file.absolutePath)
+                    removedKeys.add(key)
+                }
+            }
+            if (removedKeys.isNotEmpty()) {
+                dao.deletePermanentlyByHashes(removedKeys)
+            }
+            if (removedPaths.isNotEmpty()) {
+                MediaScannerConnection.scanFile(context, removedPaths.toTypedArray(), null, null)
+            }
+            removedKeys.size
+        }
+
     suspend fun moveFilesToFolderBatch(fileHashes: List<String>, targetFolderName: String): Int =
         withContext(Dispatchers.IO) {
             var movedCount = 0
@@ -808,23 +863,23 @@ class GalleryRepository(
             movedCount
         }
 
-    suspend fun copyAlbumsToFolder(sourceFolders: List<String>, targetFolderName: String): Int =
+    suspend fun copyFilesToFolderBatch(fileHashes: List<String>, targetFolderName: String): List<String> =
         withContext(Dispatchers.IO) {
             val sanitized = targetFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") return@withContext 0
-            val hashes = dao.getMediaHashesInFolders(sourceFolders)
-            if (hashes.isEmpty()) return@withContext 0
-            val pathsToScan = ArrayList<String>(hashes.size)
-            val mimesToScan = ArrayList<String>(hashes.size)
-            var copiedCount = 0
-            for (hash in hashes) {
+            if (sanitized.isEmpty() || sanitized == "." || sanitized == ".." || fileHashes.isEmpty()) {
+                return@withContext emptyList()
+            }
+            val pathsToScan = ArrayList<String>(fileHashes.size)
+            val mimesToScan = ArrayList<String>(fileHashes.size)
+            val createdKeys = ArrayList<String>(fileHashes.size)
+            for (hash in fileHashes) {
                 val created = copyOrDuplicateFile(
                     fileHash = hash,
                     targetFolderName = sanitized,
                     scanPathsCollector = pathsToScan,
                     scanMimesCollector = mimesToScan
                 )
-                if (created != null) copiedCount++
+                if (created != null) createdKeys.add(created)
             }
             if (pathsToScan.isNotEmpty()) {
                 MediaScannerConnection.scanFile(
@@ -834,17 +889,23 @@ class GalleryRepository(
                     null
                 )
             }
-            copiedCount
+            createdKeys
         }
 
-    suspend fun renameAlbum(oldFolderName: String, newFolderName: String): Int =
+    suspend fun copyAlbumsToFolder(sourceFolders: List<String>, targetFolderName: String): List<String> =
+        withContext(Dispatchers.IO) {
+            val hashes = dao.getMediaHashesInFolders(sourceFolders)
+            copyFilesToFolderBatch(hashes, targetFolderName)
+        }
+
+    suspend fun renameAlbum(oldFolderName: String, newFolderName: String): List<String> =
         withContext(Dispatchers.IO) {
             val sanitized = newFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
             if (sanitized.isEmpty() || sanitized == "." || sanitized == ".." || sanitized == oldFolderName) {
-                return@withContext 0
+                return@withContext emptyList()
             }
             val hashes = dao.getMediaHashesInFolders(listOf(oldFolderName))
-            if (hashes.isEmpty()) return@withContext 0
+            if (hashes.isEmpty()) return@withContext emptyList()
             val sampleParentDir = dao.getSampleFilePathInFolder(oldFolderName)?.let { File(it).parentFile }
             val moved = moveFilesToFolderBatch(hashes, sanitized)
             if (sampleParentDir != null && sampleParentDir.exists() && sampleParentDir.isDirectory) {
@@ -854,18 +915,19 @@ class GalleryRepository(
                     }
                 }
             }
-            moved
+            if (moved > 0) hashes else emptyList()
         }
 
-    suspend fun moveAlbumsToFolder(sourceFolders: List<String>, targetFolderName: String): Int =
+    suspend fun moveAlbumsToFolder(sourceFolders: List<String>, targetFolderName: String): Map<String, String> =
         withContext(Dispatchers.IO) {
             val sanitized = targetFolderName.trim().replace(Regex("[\\\\/:*?\"<>|]"), "_")
-            if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") return@withContext 0
+            if (sanitized.isEmpty() || sanitized == "." || sanitized == "..") return@withContext emptyMap()
             val filtered = sourceFolders.filter { it != sanitized }
-            if (filtered.isEmpty()) return@withContext 0
+            if (filtered.isEmpty()) return@withContext emptyMap()
             val parentDirs = filtered.mapNotNull { dao.getSampleFilePathInFolder(it)?.let { p -> File(p).parentFile } }
             val hashes = dao.getMediaHashesInFolders(filtered)
-            if (hashes.isEmpty()) return@withContext 0
+            if (hashes.isEmpty()) return@withContext emptyMap()
+            val prevFolders = getFolderMapForHashes(hashes)
             val moved = moveFilesToFolderBatch(hashes, sanitized)
             parentDirs.forEach { dir ->
                 if (dir.exists() && dir.isDirectory) {
@@ -874,15 +936,15 @@ class GalleryRepository(
                     }
                 }
             }
-            moved
+            if (moved > 0) prevFolders else emptyMap()
         }
 
-    suspend fun trashAlbums(folderNames: List<String>): TrashOperationResult =
+    suspend fun trashAlbums(folderNames: List<String>): Pair<TrashOperationResult, List<String>> =
         withContext(Dispatchers.IO) {
-            if (folderNames.isEmpty()) return@withContext TrashOperationResult.Success(0)
+            if (folderNames.isEmpty()) return@withContext TrashOperationResult.Success(0) to emptyList()
             val parentDirs = folderNames.mapNotNull { dao.getSampleFilePathInFolder(it)?.let { p -> File(p).parentFile } }
             val hashes = dao.getMediaHashesInFolders(folderNames)
-            if (hashes.isEmpty()) return@withContext TrashOperationResult.Success(0)
+            if (hashes.isEmpty()) return@withContext TrashOperationResult.Success(0) to emptyList()
             val result = trashManager.moveToTrash(hashes)
             if (result is TrashOperationResult.Success && result.affectedCount > 0) {
                 parentDirs.forEach { dir ->
@@ -893,7 +955,7 @@ class GalleryRepository(
                     }
                 }
             }
-            result
+            result to hashes
         }
 
     suspend fun emptyTrash(fileHashes: List<String>): TrashOperationResult =

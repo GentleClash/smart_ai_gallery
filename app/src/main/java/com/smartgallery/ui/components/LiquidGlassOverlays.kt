@@ -403,6 +403,7 @@ fun LiquidGlassSelectionActionPill(
     allFavorited: Boolean,
     onShare: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onCopy: () -> Unit,
     onMove: () -> Unit,
     onVault: () -> Unit,
     onTrash: () -> Unit,
@@ -429,7 +430,7 @@ fun LiquidGlassSelectionActionPill(
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 6.dp),
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(config.navButtonSpacingDp.dp)
         ) {
@@ -442,6 +443,7 @@ fun LiquidGlassSelectionActionPill(
                 onClick = onToggleFavorite,
                 modifier = Modifier.weight(1f)
             )
+            GlassActionItem(selected = false, icon = Icons.Default.ContentCopy, label = "Copy", fgColor = fgColor, onClick = onCopy, modifier = Modifier.weight(1f))
             GlassActionItem(selected = false, icon = Icons.AutoMirrored.Filled.DriveFileMove, label = "Move", fgColor = fgColor, onClick = onMove, modifier = Modifier.weight(1f))
             GlassActionItem(selected = false, icon = Icons.Default.Lock, label = "Vault", fgColor = fgColor, onClick = onVault, modifier = Modifier.weight(1f))
             GlassActionItem(selected = false, icon = Icons.Default.DeleteOutline, label = "Trash", fgColor = fgColor, onClick = onTrash, modifier = Modifier.weight(1f))

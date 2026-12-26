@@ -15,6 +15,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -23,6 +25,12 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.TransformOrigin
+import com.smartgallery.ui.components.AlbumPickerSheet
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -293,7 +301,9 @@ fun SmartGalleryApp(
     }
     var showTopMenu by remember { mutableStateOf(false) }
     var showBatchMoveSheet by remember { mutableStateOf(false) }
+    var showBatchCopySheet by remember { mutableStateOf(false) }
     var batchMoveFolderInput by remember { mutableStateOf("") }
+    var backdropRefreshTick by remember { mutableIntStateOf(0) }
     var confirmBatchMoveToTrash by remember { mutableStateOf(false) }
     var confirmBatchMoveToVault by remember { mutableStateOf(false) }
     var confirmBatchDeleteTrash by remember { mutableStateOf(false) }
@@ -466,6 +476,41 @@ fun SmartGalleryApp(
         uiState.selectedFolders.isNotEmpty()
     val anySelectionMode = selectionMode || albumSelectionMode
     val inSearch = uiState.isSearchActive && uiState.activeTab != GalleryTab.LIBRARY
+    var wasInSearch by remember { mutableStateOf(false) }
+    LaunchedEffect(inSearch) {
+        if (wasInSearch && !inSearch) {
+            // Force a single LayerBackdrop re-record on search exit so glass refraction never drops on static tabs
+            backdropRefreshTick++
+        }
+        wasInSearch = inSearch
+    }
+
+    val tabPagerState = rememberPagerState(
+        initialPage = uiState.activeTab.ordinal,
+        pageCount = { GalleryTab.entries.size }
+    )
+    val currentActiveTab by androidx.compose.runtime.rememberUpdatedState(uiState.activeTab)
+    val currentInLibrarySubScreen by androidx.compose.runtime.rememberUpdatedState(inLibrarySubScreen)
+    val currentInFolderDetail by androidx.compose.runtime.rememberUpdatedState(inFolderDetail)
+
+    LaunchedEffect(uiState.activeTab, inLibrarySubScreen) {
+        val target = uiState.activeTab.ordinal
+        if (tabPagerState.currentPage != target) {
+            if (inLibrarySubScreen) tabPagerState.scrollToPage(target)
+            else tabPagerState.animateScrollToPage(target)
+        }
+    }
+    LaunchedEffect(tabPagerState) {
+        snapshotFlow { tabPagerState.settledPage }
+            .collect { page ->
+                if (!tabPagerState.isScrollInProgress) {
+                    val swipedTab = GalleryTab.entries.getOrNull(page) ?: return@collect
+                    if (swipedTab != currentActiveTab && !currentInLibrarySubScreen && !currentInFolderDetail) {
+                        viewModel.selectTab(swipedTab)
+                    }
+                }
+            }
+    }
 
     LaunchedEffect(uiState.activeTab, uiState.librarySection) {
         if (!inSettings && settingsSearchActive) {
@@ -485,6 +530,7 @@ fun SmartGalleryApp(
         uiState.activeViewerMedia == null &&
         !showTopMenu &&
         !showBatchMoveSheet &&
+        !showBatchCopySheet &&
         !confirmBatchMoveToTrash &&
         !confirmBatchMoveToVault &&
         !confirmDeselectAll &&
@@ -572,6 +618,7 @@ fun SmartGalleryApp(
         uiState.activeViewerMedia == null &&
         !showTopMenu &&
         !showBatchMoveSheet &&
+        !showBatchCopySheet &&
         !confirmBatchMoveToTrash &&
         !confirmBatchMoveToVault &&
         !confirmDeselectAll &&
@@ -904,6 +951,10 @@ fun SmartGalleryApp(
                             val targetFav = !(selectedItems.isNotEmpty() && selectedItems.all { it.isFavorite == 1 })
                             viewModel.favoriteSelected(targetFav)
                         },
+                        onCopy = {
+                            batchMoveFolderInput = ""
+                            showBatchCopySheet = true
+                        },
                         onMove = {
                             batchMoveFolderInput = ""
                             showBatchMoveSheet = true
@@ -992,6 +1043,9 @@ fun SmartGalleryApp(
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
                     .layerBackdrop(backdrop)
+                    .drawWithContent {
+                        if (backdropRefreshTick >= 0) drawContent()
+                    }
             } else {
                 Modifier
                     .fillMaxSize()
@@ -1017,7 +1071,17 @@ fun SmartGalleryApp(
                 val effectiveTopPad = if (glassActive && launchMode !is LaunchIntentMode.PickerMode) glassContentTop else 0.dp
                 val effectiveBottomPad = if (glassActive) glassContentBottom else 12.dp
 
-                when (uiState.activeTab) {
+                HorizontalPager(
+                    state = tabPagerState,
+                    beyondViewportPageCount = 0,
+                    userScrollEnabled = !anySelectionMode &&
+                        !inFolderDetail &&
+                        !inLibrarySubScreen &&
+                        !inSearch &&
+                        uiState.activeViewerMedia == null,
+                    modifier = Modifier.weight(1f).fillMaxWidth()
+                ) { page ->
+                    when (GalleryTab.entries[page]) {
                     GalleryTab.TIMELINE -> {
                         val pullState = rememberPullToRefreshState()
                         PullToRefreshBox(
@@ -1306,19 +1370,20 @@ fun SmartGalleryApp(
                             }
                         }
                     }
+                    }
                 }
             }
         }
 
-        // Floating Liquid Glass chrome (hidden when dedicated Search overlay is open)
-        if (glassActive && !inSearch) {
+        // Keep Liquid Glass chrome mounted behind opaque SearchOverlayScreen so drawBackdrop never loses its LayerBackdrop subscription
+        if (glassActive) {
             Column(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .graphicsLayer {
                         translationY = -topBarHidePx * barsHideProgress
-                        alpha = (1f - barsHideProgress * 1.15f).coerceIn(0f, 1f)
+                        alpha = if (inSearch) 0f else (1f - barsHideProgress * 1.15f).coerceIn(0f, 1f)
                     }
             ) {
                 LiquidGlassTopBarPill(
@@ -1413,7 +1478,9 @@ fun SmartGalleryApp(
                         showAlbumMoveSheet = true
                     },
                     onDelete = { confirmAlbumTrash = true },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = if (inSearch) 0f else 1f }
                 )
             } else if (selectionMode) {
                 val selectedItems = remember(currentSelectableList, uiState.selectedHashes) {
@@ -1427,13 +1494,19 @@ fun SmartGalleryApp(
                     allFavorited = allFav,
                     onShare = { SystemIntentHandler.shareMultipleMedia(context, selectedItems) },
                     onToggleFavorite = { viewModel.favoriteSelected(!allFav) },
+                    onCopy = {
+                        batchMoveFolderInput = ""
+                        showBatchCopySheet = true
+                    },
                     onMove = {
                         batchMoveFolderInput = ""
                         showBatchMoveSheet = true
                     },
                     onVault = { confirmBatchMoveToVault = true },
                     onTrash = { confirmBatchMoveToTrash = true },
-                    modifier = Modifier.align(Alignment.BottomCenter)
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .graphicsLayer { alpha = if (inSearch) 0f else 1f }
                 )
             } else {
                 LiquidGlassBottomNavPill(
@@ -1454,7 +1527,7 @@ fun SmartGalleryApp(
                         .align(Alignment.BottomCenter)
                         .graphicsLayer {
                             translationY = bottomBarHidePx * barsHideProgress
-                            alpha = (1f - barsHideProgress * 1.15f).coerceIn(0f, 1f)
+                            alpha = if (inSearch) 0f else (1f - barsHideProgress * 1.15f).coerceIn(0f, 1f)
                         }
                 )
             }
@@ -1533,10 +1606,13 @@ fun SmartGalleryApp(
             )
         }
 
-        // Full-screen Viewer overlay layered ABOVE the mounted Scaffold (preserves exact scroll position!)
+        // Full-screen Viewer overlay with smooth expand/collapse transition (preserves exact scroll position!)
         val activeViewerMedia = uiState.activeViewerMedia
+        var lastViewerMedia by remember { mutableStateOf<MediaFileEntity?>(null) }
+        var lastViewerList by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
         if (activeViewerMedia != null) {
-            val liveViewerList = if (inSearch) {
+            lastViewerMedia = activeViewerMedia
+            lastViewerList = if (inSearch) {
                 uiState.activeViewerList
             } else {
                 when (uiState.activeViewerSource) {
@@ -1547,28 +1623,46 @@ fun SmartGalleryApp(
                     null -> uiState.activeViewerList
                 }
             }.ifEmpty { uiState.activeViewerList.ifEmpty { listOf(activeViewerMedia) } }
-
-            DeepZoomMediaViewer(
-                mediaItems = liveViewerList,
-                activeMedia = activeViewerMedia,
-                exifMetadata = uiState.activeExifMetadata,
-                availableFolders = folders.map { it.folderName },
-                onActiveMediaChanged = { viewModel.updateActiveViewerMedia(it) },
-                onBack = { viewModel.closeMediaViewer() },
-                onToggleFavorite = { viewModel.toggleFavorite(it) },
-                onLocateInFolder = { viewModel.locateInFolder(it) },
-                onOpenExifInspector = { viewModel.loadExifInspector(it.fileHash) },
-                onDismissExifInspector = { viewModel.dismissExifInspector() },
-                onMoveToFolder = { target, folder -> viewModel.moveFileToFolder(target.fileHash, folder) },
-                onCopyToFolder = { target, folder -> viewModel.duplicateOrCopyFile(target.fileHash, folder) },
-                onDuplicate = { target -> viewModel.duplicateOrCopyFile(target.fileHash, null) },
-                onRename = { target, newName -> viewModel.renameFile(target.fileHash, newName) },
-                onMoveToVault = { target -> viewModel.moveMediaToVault(target.fileHash) },
-                onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
-                onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) },
-                onMissingMedia = { target -> viewModel.reportMissingMedia(target.fileHash) },
-                liquidGlassConfig = uiState.liquidGlass
-            )
+        }
+        AnimatedVisibility(
+            visible = activeViewerMedia != null,
+            enter = fadeIn(tween(200)) + scaleIn(
+                initialScale = 0.88f,
+                animationSpec = tween(220),
+                transformOrigin = TransformOrigin.Center
+            ),
+            exit = fadeOut(tween(160)) + scaleOut(
+                targetScale = 0.90f,
+                animationSpec = tween(170),
+                transformOrigin = TransformOrigin.Center
+            ),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            val viewerMedia = activeViewerMedia ?: lastViewerMedia
+            if (viewerMedia != null) {
+                val viewerList = lastViewerList.ifEmpty { listOf(viewerMedia) }
+                DeepZoomMediaViewer(
+                    mediaItems = viewerList,
+                    activeMedia = viewerMedia,
+                    exifMetadata = uiState.activeExifMetadata,
+                    availableFolders = folders.map { it.folderName },
+                    onActiveMediaChanged = { viewModel.updateActiveViewerMedia(it) },
+                    onBack = { viewModel.closeMediaViewer() },
+                    onToggleFavorite = { viewModel.toggleFavorite(it) },
+                    onLocateInFolder = { viewModel.locateInFolder(it) },
+                    onOpenExifInspector = { viewModel.loadExifInspector(it.fileHash) },
+                    onDismissExifInspector = { viewModel.dismissExifInspector() },
+                    onMoveToFolder = { target, folder -> viewModel.moveFileToFolder(target.fileHash, folder) },
+                    onCopyToFolder = { target, folder -> viewModel.duplicateOrCopyFile(target.fileHash, folder) },
+                    onDuplicate = { target -> viewModel.duplicateOrCopyFile(target.fileHash, null) },
+                    onRename = { target, newName -> viewModel.renameFile(target.fileHash, newName) },
+                    onMoveToVault = { target -> viewModel.moveMediaToVault(target.fileHash) },
+                    onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
+                    onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) },
+                    onMissingMedia = { target -> viewModel.reportMissingMedia(target.fileHash) },
+                    liquidGlassConfig = uiState.liquidGlass
+                )
+            }
         }
 
         if (showLiquidGlassStudio) {
@@ -1580,13 +1674,16 @@ fun SmartGalleryApp(
             )
         }
 
-        // Auto-dismissing floating bottom toast (layered above bottom nav, selection bar, and viewer)
+        // Auto-dismissing floating bottom toast with optional Undo action
         var lastStatusMessage by remember { mutableStateOf("") }
-        LaunchedEffect(uiState.statusBannerMessage) {
+        var lastUndoLabel by remember { mutableStateOf<String?>(null) }
+        LaunchedEffect(uiState.statusBannerMessage, uiState.statusBannerUndo) {
             val msg = uiState.statusBannerMessage
             if (msg != null) {
                 lastStatusMessage = msg
-                delay(2800L)
+                val undo = uiState.statusBannerUndo
+                lastUndoLabel = undo?.label
+                delay(if (undo != null) 4500L else 2800L)
                 viewModel.clearStatusBanner()
             }
         }
@@ -1610,7 +1707,13 @@ fun SmartGalleryApp(
                     }
                 )
         ) {
+            val undoAction = uiState.statusBannerUndo
             if (glassActive && UiSurfaceConfig.usesLiquidGlass(UiChromeElement.TOAST, uiState.liquidGlass.enabled)) {
+                val fgColor = if (com.smartgallery.ui.components.isLightGlassSurface(uiState.liquidGlass, extraOpacity = 0.16f)) {
+                    Color(0xFF0F172A)
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
                 LiquidGlassContainer(
                     shape = RoundedCornerShape(24.dp),
                     backdrop = backdrop,
@@ -1622,16 +1725,30 @@ fun SmartGalleryApp(
                     shadowRadius = 14.dp,
                     modifier = Modifier.clickable { viewModel.clearStatusBanner() }
                 ) {
-                    Text(
-                        text = lastStatusMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (com.smartgallery.ui.components.isLightGlassSurface(uiState.liquidGlass, extraOpacity = 0.16f)) {
-                            Color(0xFF0F172A)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = lastStatusMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = fgColor,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (undoAction != null && lastUndoLabel != null) {
+                            Text(
+                                text = lastUndoLabel.orEmpty(),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { viewModel.runStatusBannerUndo() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             } else {
                 Surface(
@@ -1642,12 +1759,30 @@ fun SmartGalleryApp(
                         .shadow(8.dp, RoundedCornerShape(24.dp))
                         .clickable { viewModel.clearStatusBanner() }
                 ) {
-                    Text(
-                        text = lastStatusMessage,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Text(
+                            text = lastStatusMessage,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.inverseOnSurface,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (undoAction != null && lastUndoLabel != null) {
+                            Text(
+                                text = lastUndoLabel.orEmpty(),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.inversePrimary,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { viewModel.runStatusBannerUndo() }
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1659,85 +1794,32 @@ fun SmartGalleryApp(
 
     if (showBatchMoveSheet) {
         val realDestinations = folders.map { it.folderName }
-            .distinct()
             .filter { it != uiState.selectedFolder && it != "Vault (.nomedia)" }
-            .sorted()
+        val count = uiState.selectedHashes.size
+        AlbumPickerSheet(
+            title = "Move $count item${if (count == 1) "" else "s"} to album",
+            destinations = realDestinations,
+            onSelectAlbum = { folder ->
+                showBatchMoveSheet = false
+                viewModel.moveSelectedToFolder(folder)
+            },
+            onDismiss = { showBatchMoveSheet = false }
+        )
+    }
 
-        ModalBottomSheet(
-            onDismissRequest = { showBatchMoveSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    text = "Move ${uiState.selectedHashes.size} item${if (uiState.selectedHashes.size == 1) "" else "s"} to album",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = batchMoveFolderInput,
-                        onValueChange = { batchMoveFolderInput = it },
-                        label = { Text("New album name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        enabled = batchMoveFolderInput.isNotBlank(),
-                        onClick = {
-                            val name = batchMoveFolderInput.trim()
-                            showBatchMoveSheet = false
-                            viewModel.moveSelectedToFolder(name)
-                        }
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (realDestinations.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Existing albums",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                    realDestinations.forEach { folder ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showBatchMoveSheet = false
-                                    viewModel.moveSelectedToFolder(folder)
-                                }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = folder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-        }
+    if (showBatchCopySheet) {
+        val realDestinations = folders.map { it.folderName }
+            .filter { it != "Vault (.nomedia)" }
+        val count = uiState.selectedHashes.size
+        AlbumPickerSheet(
+            title = "Copy $count item${if (count == 1) "" else "s"} to album",
+            destinations = realDestinations,
+            onSelectAlbum = { folder ->
+                showBatchCopySheet = false
+                viewModel.copySelectedToFolder(folder)
+            },
+            onDismiss = { showBatchCopySheet = false }
+        )
     }
 
     if (confirmBatchMoveToVault) {
@@ -1878,86 +1960,17 @@ fun SmartGalleryApp(
 
     if (showAlbumMoveSheet && uiState.selectedFolders.isNotEmpty()) {
         val realDestinations = folders.map { it.folderName }
-            .distinct()
             .filter { it !in uiState.selectedFolders && it != "Vault (.nomedia)" }
-            .sorted()
         val albumCount = uiState.selectedFolders.size
-
-        ModalBottomSheet(
-            onDismissRequest = { showAlbumMoveSheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    text = "Move items from $albumCount album${if (albumCount == 1) "" else "s"} to",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = albumMoveFolderInput,
-                        onValueChange = { albumMoveFolderInput = it },
-                        label = { Text("New album name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        enabled = albumMoveFolderInput.isNotBlank(),
-                        onClick = {
-                            val name = albumMoveFolderInput.trim()
-                            showAlbumMoveSheet = false
-                            viewModel.moveSelectedAlbumsToFolder(name)
-                        }
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (realDestinations.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Existing albums",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                    realDestinations.forEach { folder ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showAlbumMoveSheet = false
-                                    viewModel.moveSelectedAlbumsToFolder(folder)
-                                }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = folder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        AlbumPickerSheet(
+            title = "Move items from $albumCount album${if (albumCount == 1) "" else "s"} to",
+            destinations = realDestinations,
+            onSelectAlbum = { folder ->
+                showAlbumMoveSheet = false
+                viewModel.moveSelectedAlbumsToFolder(folder)
+            },
+            onDismiss = { showAlbumMoveSheet = false }
+        )
     }
 
     if (confirmAlbumTrash && uiState.selectedFolders.isNotEmpty()) {
@@ -1995,86 +2008,17 @@ fun SmartGalleryApp(
 
     if (showAlbumCopySheet && uiState.selectedFolders.isNotEmpty()) {
         val realDestinations = folders.map { it.folderName }
-            .distinct()
             .filter { it != "Vault (.nomedia)" }
-            .sorted()
         val albumCount = uiState.selectedFolders.size
-
-        ModalBottomSheet(
-            onDismissRequest = { showAlbumCopySheet = false },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    text = "Copy items from $albumCount album${if (albumCount == 1) "" else "s"} to",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = albumCopyFolderInput,
-                        onValueChange = { albumCopyFolderInput = it },
-                        label = { Text("New album name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        enabled = albumCopyFolderInput.isNotBlank(),
-                        onClick = {
-                            val name = albumCopyFolderInput.trim()
-                            showAlbumCopySheet = false
-                            viewModel.copySelectedAlbumsToFolder(name)
-                        }
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                }
-                if (realDestinations.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Existing albums",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                    realDestinations.forEach { folder ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    showAlbumCopySheet = false
-                                    viewModel.copySelectedAlbumsToFolder(folder)
-                                }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = folder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        AlbumPickerSheet(
+            title = "Copy items from $albumCount album${if (albumCount == 1) "" else "s"} to",
+            destinations = realDestinations,
+            onSelectAlbum = { folder ->
+                showAlbumCopySheet = false
+                viewModel.copySelectedAlbumsToFolder(folder)
+            },
+            onDismiss = { showAlbumCopySheet = false }
+        )
     }
 }
 
@@ -2136,6 +2080,7 @@ private fun SelectionActionBar(
     allFavorited: Boolean,
     onShare: () -> Unit,
     onToggleFavorite: () -> Unit,
+    onCopy: () -> Unit,
     onMove: () -> Unit,
     onVaultToggle: () -> Unit,
     onTrashOrDelete: () -> Unit,
@@ -2150,7 +2095,7 @@ private fun SelectionActionBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 6.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -2182,6 +2127,12 @@ private fun SelectionActionBar(
                     modifier = Modifier.weight(1f)
                 )
                 if (!inVault) {
+                    SelectionActionButton(
+                        icon = Icons.Default.ContentCopy,
+                        label = "Copy",
+                        onClick = onCopy,
+                        modifier = Modifier.weight(1f)
+                    )
                     SelectionActionButton(
                         icon = Icons.AutoMirrored.Filled.DriveFileMove,
                         label = "Move",
@@ -2412,7 +2363,7 @@ private fun AlbumsGrid(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(8.dp))
                         .then(
                             if (enableGlideSelect && onSelectionChanged != null) {
                                 Modifier.clickable { onFolderClick(folder) }
@@ -2496,12 +2447,14 @@ private fun AlbumsGrid(
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(horizontal = 4.dp)
                     )
                     Text(
                         text = "${folder.mediaCount}",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 4.dp, end = 4.dp, bottom = 2.dp)
                     )
                 }
             }

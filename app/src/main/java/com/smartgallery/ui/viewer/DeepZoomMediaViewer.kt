@@ -670,93 +670,21 @@ fun DeepZoomMediaViewer(
         }
     }
 
-    // Real Album Picker Sheet for Move / Copy
+    // Real Album Picker Sheet for Move / Copy (searchable, case-insensitive sort)
     folderPickerMode?.let { mode ->
         val realDestinations = availableFolders
-            .distinct()
             .filter { it != media.folderName && it != "Vault (.nomedia)" }
-            .sorted()
 
-        ModalBottomSheet(
-            onDismissRequest = { folderPickerMode = null },
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .navigationBarsPadding()
-                    .padding(horizontal = 20.dp)
-                    .padding(bottom = 24.dp)
-            ) {
-                Text(
-                    text = if (mode == FolderPickerMode.MOVE) "Move to album" else "Copy to album",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-                Spacer(modifier = Modifier.height(12.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedTextField(
-                        value = newFolderInput,
-                        onValueChange = { newFolderInput = it },
-                        label = { Text("New album name") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        enabled = newFolderInput.isNotBlank(),
-                        onClick = {
-                            val name = newFolderInput.trim()
-                            folderPickerMode = null
-                            if (mode == FolderPickerMode.MOVE) onMoveToFolder(media, name)
-                            else onCopyToFolder(media, name)
-                        }
-                    ) {
-                        Icon(Icons.Default.CreateNewFolder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                if (realDestinations.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Text(
-                        text = "Existing albums",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp)
-                    )
-                    realDestinations.forEach { folder ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    folderPickerMode = null
-                                    if (mode == FolderPickerMode.MOVE) onMoveToFolder(media, folder)
-                                    else onCopyToFolder(media, folder)
-                                }
-                                .padding(vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = folder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        com.smartgallery.ui.components.AlbumPickerSheet(
+            title = if (mode == FolderPickerMode.MOVE) "Move to album" else "Copy to album",
+            destinations = realDestinations,
+            onSelectAlbum = { folder ->
+                folderPickerMode = null
+                if (mode == FolderPickerMode.MOVE) onMoveToFolder(media, folder)
+                else onCopyToFolder(media, folder)
+            },
+            onDismiss = { folderPickerMode = null }
+        )
     }
 
     if (showRenameDialog) {
