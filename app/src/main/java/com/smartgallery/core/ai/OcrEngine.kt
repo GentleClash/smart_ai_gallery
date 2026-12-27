@@ -431,127 +431,355 @@ class OcrEngine private constructor(
             return TileRunResult(emptyList(), detMs, 0L, 0L)
         }
 
-        // Stages 2 & 3: Rectified crop -> optional 90° vertical rotation -> cls (0°/180°) -> rec (CTC)
+        // Stages 2 & 3: Extract crops -> width-sorted batched rec -> confidence-gated batched cls + flip retry
         var clsMs = 0L
         var recMs = 0L
         val lines = ArrayList<OcrLineResult>(sortedQuads.size)
 
-        for (quad in sortedQuads) {
-            var crop = extractRectifiedCrop(srcPixels, srcW, srcH, quad) ?: continue
-            var wasRotatedVertical = false
-            var wasFlipped180 = false
-            var clsConf = 0f
+        data class PendingCrop(
+            val quad: DetectedQuad,
+            val crop: Bitmap,
+            val wasRotatedVertical: Boolean,
+            var wasFlipped180: Boolean = false,
+            var clsConf: Float = 0f
+        )
 
-            try {
-                // Tall box -> rotate 90° first so text lies horizontally for cls & rec
+        val pending = ArrayList<PendingCrop>(sortedQuads.size)
+        try {
+            for (quad in sortedQuads) {
+                var crop = extractRectifiedCrop(srcPixels, srcW, srcH, quad) ?: continue
+                var wasRotatedVertical = false
                 if (crop.height >= crop.width * VERTICAL_ASPECT_RATIO) {
                     val rotated = rotateBitmap(crop, 90f)
                     if (rotated !== crop) crop.recycle()
                     crop = rotated
                     wasRotatedVertical = true
                 }
+                pending.add(PendingCrop(quad, crop, wasRotatedVertical))
+            }
 
-                if (useAngleClassifier && clsSession != null && clsInputName != null) {
-                    val tCls0 = System.nanoTime()
-                    val (shouldFlip180, conf) = runAngleClassifier(crop)
-                    clsConf = conf
-                    if (shouldFlip180) {
-                        val flipped = rotateBitmap(crop, 180f)
-                        if (flipped !== crop) crop.recycle()
-                        crop = flipped
-                        wasFlipped180 = true
+            if (pending.isEmpty()) {
+                return TileRunResult(emptyList(), detMs, 0L, 0L)
+            }
+
+            // Pass 1: Batched recognition across all crops (width-sorted, mini-batches of REC_BATCH_SIZE)
+            val tRec1 = System.nanoTime()
+            val finalRec = runRecognitionBatch(pending.map { it.crop }).toMutableList()
+            recMs += (System.nanoTime() - tRec1) / 1_000_000L
+
+            // Pass 2: Confidence-gated 180° check only on low-confidence or vertically rotated crops
+            if (useAngleClassifier && clsSession != null && clsInputName != null) {
+                val clsCandidateIndices = ArrayList<Int>()
+                for (i in pending.indices) {
+                    if (pending[i].wasRotatedVertical || finalRec[i].second < CLS_RETRY_CONF_THRESHOLD) {
+                        clsCandidateIndices.add(i)
                     }
-                    clsMs += (System.nanoTime() - tCls0) / 1_000_000L
                 }
+                if (clsCandidateIndices.isNotEmpty()) {
+                    val tCls0 = System.nanoTime()
+                    val clsResults = runAngleClassifierBatch(clsCandidateIndices.map { pending[it].crop })
+                    clsMs += (System.nanoTime() - tCls0) / 1_000_000L
 
-                val tRec0 = System.nanoTime()
-                val (text, recConf) = runRecognition(crop)
-                recMs += (System.nanoTime() - tRec0) / 1_000_000L
+                    val toFlipIndices = ArrayList<Int>()
+                    for (k in clsCandidateIndices.indices) {
+                        val idx = clsCandidateIndices[k]
+                        val (shouldFlip180, conf) = clsResults[k]
+                        pending[idx].clsConf = conf
+                        if (shouldFlip180) toFlipIndices.add(idx)
+                    }
 
+                    if (toFlipIndices.isNotEmpty()) {
+                        val flippedCrops = ArrayList<Bitmap>(toFlipIndices.size)
+                        try {
+                            for (idx in toFlipIndices) {
+                                flippedCrops.add(rotateBitmap(pending[idx].crop, 180f))
+                            }
+                            val tRec2 = System.nanoTime()
+                            val flippedRec = runRecognitionBatch(flippedCrops)
+                            recMs += (System.nanoTime() - tRec2) / 1_000_000L
+                            for (k in toFlipIndices.indices) {
+                                val idx = toFlipIndices[k]
+                                val (origText, origConf) = finalRec[idx]
+                                val (flipText, flipConf) = flippedRec[k]
+                                if (flipText.trim().isNotEmpty() && (origText.trim().isEmpty() || flipConf > origConf)) {
+                                    finalRec[idx] = flipText to flipConf
+                                    pending[idx].wasFlipped180 = true
+                                }
+                            }
+                        } finally {
+                            for (bmp in flippedCrops) {
+                                if (!bmp.isRecycled) bmp.recycle()
+                            }
+                        }
+                    }
+                }
+            }
+
+            for (i in pending.indices) {
+                val item = pending[i]
+                val (text, recConf) = finalRec[i]
                 val trimmed = text.trim()
                 if (trimmed.isNotEmpty() && recConf >= dropScore) {
                     lines.add(
                         OcrLineResult(
                             text = trimmed,
                             confidence = recConf,
-                            globalTopY = globalYOffset + quad.minY * inverseScaleY,
-                            globalBottomY = globalYOffset + quad.maxY * inverseScaleY,
-                            leftX = quad.minX,
-                            wasRotatedVertical = wasRotatedVertical,
-                            wasFlipped180 = wasFlipped180,
-                            clsConfidence = clsConf
+                            globalTopY = globalYOffset + item.quad.minY * inverseScaleY,
+                            globalBottomY = globalYOffset + item.quad.maxY * inverseScaleY,
+                            leftX = item.quad.minX,
+                            wasRotatedVertical = item.wasRotatedVertical,
+                            wasFlipped180 = item.wasFlipped180,
+                            clsConfidence = item.clsConf
                         )
                     )
                 }
-            } finally {
-                if (!crop.isRecycled) crop.recycle()
+            }
+        } finally {
+            for (item in pending) {
+                if (!item.crop.isRecycled) item.crop.recycle()
             }
         }
 
         return TileRunResult(lines, detMs, clsMs, recMs)
     }
 
-    private fun runAngleClassifier(crop: Bitmap): Pair<Boolean, Float> {
-        val session = clsSession ?: return false to 0f
-        val inputName = clsInputName ?: return false to 0f
-        val resized = Bitmap.createScaledBitmap(crop, clsConfig.width, clsConfig.height, true)
-        return try {
-            val data = bitmapToChwFloat(
-                bmp = resized,
-                isBgr = clsConfig.isBgr,
-                scale = clsConfig.scale,
-                mean = clsConfig.mean,
-                std = clsConfig.std
-            )
-            val shape = longArrayOf(1L, 3L, clsConfig.height.toLong(), clsConfig.width.toLong())
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape).use { input ->
-                session.run(mapOf(inputName to input)).use { result ->
-                    val raw = extractFlatFloats(result[0].value, clsConfig.labelList.size)
-                    val probs = ensureProbabilities(raw)
-                    val idx180 = clsConfig.labelList.indexOfFirst { it.contains("180") }.takeIf { it >= 0 } ?: 1
-                    val p0 = probs.getOrElse(0) { 0f }
-                    val p180 = probs.getOrElse(idx180) { 0f }
-                    val flip = p180 > p0 && p180 >= CLS_FLIP_THRESHOLD
-                    val topConf = max(p0, p180)
-                    flip to topConf
+    private fun runAngleClassifierBatch(crops: List<Bitmap>): List<Pair<Boolean, Float>> {
+        val session = clsSession ?: return List(crops.size) { false to 0f }
+        val inputName = clsInputName ?: return List(crops.size) { false to 0f }
+        if (crops.isEmpty()) return emptyList()
+
+        val results = MutableList(crops.size) { false to 0f }
+        val clsW = clsConfig.width
+        val clsH = clsConfig.height
+        val planeStride = clsW * clsH
+        val itemStride = planeStride * 3
+        val idx180 = clsConfig.labelList.indexOfFirst { it.contains("180") }.takeIf { it >= 0 } ?: 1
+        val numClasses = clsConfig.labelList.size.coerceAtLeast(2)
+
+        var start = 0
+        while (start < crops.size) {
+            val end = min(crops.size, start + CLS_BATCH_SIZE)
+            val batchSize = end - start
+            val tensorData = FloatArray(batchSize * itemStride)
+
+            for (b in 0 until batchSize) {
+                val crop = crops[start + b]
+                val resized = if (crop.width != clsW || crop.height != clsH) {
+                    Bitmap.createScaledBitmap(crop, clsW, clsH, true)
+                } else {
+                    crop
+                }
+                try {
+                    packBitmapChwInto(
+                        bmp = resized,
+                        dst = tensorData,
+                        dstOffset = b * itemStride,
+                        dstWidth = clsW,
+                        planeStride = planeStride,
+                        isBgr = clsConfig.isBgr,
+                        scale = clsConfig.scale,
+                        mean = clsConfig.mean,
+                        std = clsConfig.std
+                    )
+                } finally {
+                    if (resized !== crop && !resized.isRecycled) resized.recycle()
                 }
             }
-        } finally {
-            if (resized !== crop && !resized.isRecycled) resized.recycle()
+
+            val shape = longArrayOf(batchSize.toLong(), 3L, clsH.toLong(), clsW.toLong())
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorData), shape).use { input ->
+                session.run(mapOf(inputName to input)).use { out ->
+                    val batchValue = out[0].value
+                    val rows = batchValue as? Array<*>
+                    if (rows != null && rows.size >= batchSize && rows[0] is FloatArray) {
+                        for (b in 0 until batchSize) {
+                            val raw = rows[b] as FloatArray
+                            val probs = ensureProbabilities(raw)
+                            val p0 = probs.getOrElse(0) { 0f }
+                            val p180 = probs.getOrElse(idx180) { 0f }
+                            results[start + b] = (p180 > p0 && p180 >= CLS_FLIP_THRESHOLD) to max(p0, p180)
+                        }
+                    } else {
+                        val flat = extractFlatFloats(batchValue, batchSize * numClasses)
+                        for (b in 0 until batchSize) {
+                            val raw = FloatArray(numClasses) { c -> flat[b * numClasses + c] }
+                            val probs = ensureProbabilities(raw)
+                            val p0 = probs.getOrElse(0) { 0f }
+                            val p180 = probs.getOrElse(idx180) { 0f }
+                            results[start + b] = (p180 > p0 && p180 >= CLS_FLIP_THRESHOLD) to max(p0, p180)
+                        }
+                    }
+                }
+            }
+            start = end
+        }
+        return results
+    }
+
+    private fun runRecognitionBatch(crops: List<Bitmap>): List<Pair<String, Float>> {
+        if (crops.isEmpty()) return emptyList()
+        val targetH = recConfig.height
+        val results = MutableList(crops.size) { "" to 0f }
+
+        // Sort indices by target width so mini-batches minimize right-padding waste
+        data class SizedCrop(val origIndex: Int, val crop: Bitmap, val targetW: Int)
+        val sorted = crops.mapIndexed { i, crop ->
+            val aspect = crop.width.toFloat() / crop.height.coerceAtLeast(1).toFloat()
+            val targetW = (targetH * aspect).roundToInt().coerceIn(8, recConfig.maxWidth)
+            SizedCrop(i, crop, targetW)
+        }.sortedBy { it.targetW }
+
+        var start = 0
+        while (start < sorted.size) {
+            val end = min(sorted.size, start + REC_BATCH_SIZE)
+            val batchSize = end - start
+            val batchMaxW = sorted[end - 1].targetW
+            val planeStride = targetH * batchMaxW
+            val itemStride = recConfig.channels * planeStride
+            // Pre-zeroed: right-padded columns [targetW .. batchMaxW) stay 0.0f (neutral normalized value)
+            val tensorData = FloatArray(batchSize * itemStride)
+
+            for (b in 0 until batchSize) {
+                val item = sorted[start + b]
+                val resized = if (item.crop.width != item.targetW || item.crop.height != targetH) {
+                    Bitmap.createScaledBitmap(item.crop, item.targetW, targetH, true)
+                } else {
+                    item.crop
+                }
+                try {
+                    packBitmapChwInto(
+                        bmp = resized,
+                        dst = tensorData,
+                        dstOffset = b * itemStride,
+                        dstWidth = batchMaxW,
+                        planeStride = planeStride,
+                        isBgr = recConfig.isBgr,
+                        scale = recConfig.scale,
+                        mean = recConfig.mean,
+                        std = recConfig.std
+                    )
+                } finally {
+                    if (resized !== item.crop && !resized.isRecycled) resized.recycle()
+                }
+            }
+
+            val shape = longArrayOf(batchSize.toLong(), recConfig.channels.toLong(), targetH.toLong(), batchMaxW.toLong())
+            OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorData), shape).use { input ->
+                recSession.run(mapOf(recInputName to input)).use { out ->
+                    val outShape = (out[0].info as TensorInfo).shape
+                    val seqLen = outShape.getOrNull(1)?.toInt() ?: 0
+                    val numClasses = outShape.getOrNull(2)?.toInt() ?: ctcVocab.size
+                    if (seqLen > 0 && numClasses > 0) {
+                        val batchValue = out[0].value
+                        val batchRows = batchValue as? Array<*>
+                        if (batchRows != null && batchRows.size >= batchSize && batchRows[0] is Array<*>) {
+                            for (b in 0 until batchSize) {
+                                @Suppress("UNCHECKED_CAST")
+                                val seqRows = batchRows[b] as Array<FloatArray>
+                                results[sorted[start + b].origIndex] =
+                                    decodeCtcGreedyRows(seqRows, seqLen, numClasses, ctcVocab)
+                            }
+                        } else {
+                            val flat = extractFlatFloats(batchValue, batchSize * seqLen * numClasses)
+                            val perItem = seqLen * numClasses
+                            for (b in 0 until batchSize) {
+                                val slice = flat.copyOfRange(b * perItem, (b + 1) * perItem)
+                                results[sorted[start + b].origIndex] =
+                                    decodeCtcGreedy(slice, seqLen, numClasses, ctcVocab)
+                            }
+                        }
+                    }
+                }
+            }
+            start = end
+        }
+        return results
+    }
+
+    private fun packBitmapChwInto(
+        bmp: Bitmap,
+        dst: FloatArray,
+        dstOffset: Int,
+        dstWidth: Int,
+        planeStride: Int,
+        isBgr: Boolean,
+        scale: Float,
+        mean: FloatArray,
+        std: FloatArray
+    ) {
+        val w = bmp.width
+        val h = bmp.height
+        val pixels = IntArray(w * h)
+        bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        val m0 = mean[0]; val m1 = mean[1]; val m2 = mean[2]
+        val invS0 = 1f / std[0]; val invS1 = 1f / std[1]; val invS2 = 1f / std[2]
+        val p1Base = dstOffset + planeStride
+        val p2Base = dstOffset + planeStride * 2
+        for (y in 0 until h) {
+            val srcRow = y * w
+            val dstRow = y * dstWidth
+            for (x in 0 until w) {
+                val p = pixels[srcRow + x]
+                val r = ((p shr 16) and 0xFF).toFloat()
+                val g = ((p shr 8) and 0xFF).toFloat()
+                val b = (p and 0xFF).toFloat()
+                if (isBgr) {
+                    dst[dstOffset + dstRow + x] = (b * scale - m0) * invS0
+                    dst[p1Base + dstRow + x] = (g * scale - m1) * invS1
+                    dst[p2Base + dstRow + x] = (r * scale - m2) * invS2
+                } else {
+                    dst[dstOffset + dstRow + x] = (r * scale - m0) * invS0
+                    dst[p1Base + dstRow + x] = (g * scale - m1) * invS1
+                    dst[p2Base + dstRow + x] = (b * scale - m2) * invS2
+                }
+            }
         }
     }
 
-    private fun runRecognition(crop: Bitmap): Pair<String, Float> {
-        val targetH = recConfig.height
-        val aspect = crop.width.toFloat() / crop.height.coerceAtLeast(1).toFloat()
-        val targetW = (targetH * aspect).roundToInt().coerceIn(8, recConfig.maxWidth)
-        val resized = if (crop.width != targetW || crop.height != targetH) {
-            Bitmap.createScaledBitmap(crop, targetW, targetH, true)
-        } else {
-            crop
-        }
-        return try {
-            val data = bitmapToChwFloat(
-                bmp = resized,
-                isBgr = recConfig.isBgr,
-                scale = recConfig.scale,
-                mean = recConfig.mean,
-                std = recConfig.std
-            )
-            val shape = longArrayOf(1L, recConfig.channels.toLong(), targetH.toLong(), targetW.toLong())
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(data), shape).use { input ->
-                recSession.run(mapOf(recInputName to input)).use { result ->
-                    val outShape = (result[0].info as TensorInfo).shape
-                    val seqLen = outShape.getOrNull(1)?.toInt() ?: 0
-                    val numClasses = outShape.getOrNull(2)?.toInt() ?: ctcVocab.size
-                    if (seqLen <= 0 || numClasses <= 0) return "" to 0f
-                    val logits = extractFlatFloats(result[0].value, seqLen * numClasses)
-                    decodeCtcGreedy(logits, seqLen, numClasses, ctcVocab)
+    private fun decodeCtcGreedyRows(
+        seqRows: Array<FloatArray>,
+        seqLen: Int,
+        numClasses: Int,
+        vocab: List<String>
+    ): Pair<String, Float> {
+        val sb = StringBuilder(seqLen)
+        var prevIdx = -1
+        var confSum = 0.0
+        var emitted = 0
+
+        val actualSeq = min(seqLen, seqRows.size)
+        for (t in 0 until actualSeq) {
+            val row = seqRows[t]
+            val actualClasses = min(numClasses, row.size)
+            var bestIdx = 0
+            var bestVal = Float.NEGATIVE_INFINITY
+            var minVal = Float.POSITIVE_INFINITY
+            for (c in 0 until actualClasses) {
+                val v = row[c]
+                if (v > bestVal) {
+                    bestVal = v
+                    bestIdx = c
                 }
+                if (v < minVal) minVal = v
             }
-        } finally {
-            if (resized !== crop && !resized.isRecycled) resized.recycle()
+            if (bestIdx != 0 && bestIdx != prevIdx && bestIdx < vocab.size) {
+                val prob = if (minVal >= -0.001f && bestVal <= 1.001f) {
+                    bestVal.coerceIn(0f, 1f)
+                } else {
+                    var sumExp = 0.0
+                    for (c in 0 until actualClasses) {
+                        sumExp += exp((row[c] - bestVal).toDouble())
+                    }
+                    (1.0 / sumExp.coerceAtLeast(1e-9)).toFloat()
+                }
+                sb.append(vocab[bestIdx])
+                confSum += prob.toDouble()
+                emitted++
+            }
+            prevIdx = bestIdx
         }
+        val avgConf = if (emitted > 0) (confSum / emitted.toDouble()).toFloat() else 0f
+        return sb.toString() to avgConf
     }
 
     // =========================================================================
@@ -919,21 +1147,25 @@ class OcrEngine private constructor(
 
     companion object {
         const val MAX_NORMAL_LONG_EDGE_PX = 1280
-        const val MAX_DET_SIDE_PX = 1280
+        const val MAX_DET_SIDE_PX = 960
         const val TARGET_TILE_WIDTH_PX = 1080
         const val TILE_HEIGHT_PX = 1280
         const val TILE_OVERLAP_PX = 180
         const val LONG_SCREENSHOT_ASPECT_RATIO = 2.2f
         const val VERTICAL_ASPECT_RATIO = 1.5f
         const val CLS_FLIP_THRESHOLD = 0.85f
+        const val CLS_RETRY_CONF_THRESHOLD = 0.70f
+        const val REC_BATCH_SIZE = 8
+        const val CLS_BATCH_SIZE = 16
         const val DEFAULT_DROP_SCORE = 0.5f
 
-        // Locked to DEFAULT_CPU (same rule as MobileCLIP2 vision encoder): XNNPACK degrades PP-OCRv6 on-device
+        // Production default locked to DEFAULT_CPU; dev runner can isolate XNNPACK per submodel
         val LOCKED_BACKEND: OrtBackend = OrtBackend.DEFAULT_CPU
 
         /**
-         * Opens det, cls, and rec ONNX sessions plus their YAML configs locked to [LOCKED_BACKEND]
-         * (`DEFAULT_CPU`) with the requested optimization profile (optional NO_OPT fallback for low-RAM devices).
+         * Opens det, cls, and rec ONNX sessions plus their YAML configs.
+         * All three submodels default to [LOCKED_BACKEND] (`DEFAULT_CPU`); dev isolation tests
+         * can override individual submodel backends without affecting production defaults.
          */
         fun open(
             detOnnxFile: File,
@@ -944,7 +1176,10 @@ class OcrEngine private constructor(
             recYmlFile: File,
             preferredOptProfile: OrtOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
             threads: Int = min(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
-            allowFallback: Boolean = true
+            allowFallback: Boolean = true,
+            detBackend: OrtBackend = LOCKED_BACKEND,
+            clsBackend: OrtBackend = LOCKED_BACKEND,
+            recBackend: OrtBackend = LOCKED_BACKEND
         ): OcrEngine {
             val t0 = System.nanoTime()
             val env = OrtEnvironment.getEnvironment()
@@ -955,29 +1190,29 @@ class OcrEngine private constructor(
             var usedProfile = preferredOptProfile
             var fallbackUsed = false
 
-            fun loadSingle(file: File): Pair<OrtSession.SessionOptions, OrtSession> {
+            fun loadSingle(file: File, modelBackend: OrtBackend): Pair<OrtSession.SessionOptions, OrtSession> {
                 return try {
-                    val opts = buildSessionOptions(usedProfile, threads)
+                    val opts = buildSessionOptions(usedProfile, threads, modelBackend)
                     val sess = env.createSession(file.absolutePath, opts)
                     opts to sess
                 } catch (err: Throwable) {
                     if (!allowFallback || usedProfile == OrtOptProfile.NO_OPT_NO_ARENA) throw err
                     usedProfile = OrtOptProfile.NO_OPT_NO_ARENA
                     fallbackUsed = true
-                    val opts = buildSessionOptions(usedProfile, threads)
+                    val opts = buildSessionOptions(usedProfile, threads, modelBackend)
                     val sess = env.createSession(file.absolutePath, opts)
                     opts to sess
                 }
             }
 
-            val (detOpts, detSess) = loadSingle(detOnnxFile)
+            val (detOpts, detSess) = loadSingle(detOnnxFile, detBackend)
             var clsPair: Pair<OrtSession.SessionOptions, OrtSession>? = null
             var recPair: Pair<OrtSession.SessionOptions, OrtSession>? = null
             try {
                 if (clsOnnxFile != null && clsOnnxFile.exists()) {
-                    clsPair = loadSingle(clsOnnxFile)
+                    clsPair = loadSingle(clsOnnxFile, clsBackend)
                 }
-                recPair = loadSingle(recOnnxFile)
+                recPair = loadSingle(recOnnxFile, recBackend)
 
                 val detIn = detSess.inputNames.firstOrNull() ?: "x"
                 val clsIn = clsPair?.second?.inputNames?.firstOrNull()
@@ -1020,7 +1255,8 @@ class OcrEngine private constructor(
 
         private fun buildSessionOptions(
             profile: OrtOptProfile,
-            threads: Int
+            threads: Int,
+            backend: OrtBackend
         ): OrtSession.SessionOptions {
             val safeThreads = threads.coerceIn(1, 8)
             return OrtSession.SessionOptions().apply {
@@ -1037,8 +1273,18 @@ class OcrEngine private constructor(
                         setMemoryPatternOptimization(false)
                     }
                 }
-                setIntraOpNumThreads(safeThreads)
-                setInterOpNumThreads(1)
+                when (backend) {
+                    OrtBackend.DEFAULT_CPU -> {
+                        setIntraOpNumThreads(safeThreads)
+                        setInterOpNumThreads(1)
+                    }
+                    OrtBackend.XNNPACK -> {
+                        addConfigEntry("session.intra_op.allow_spinning", "0")
+                        setIntraOpNumThreads(1)
+                        setInterOpNumThreads(1)
+                        addXnnpack(mapOf("intra_op_num_threads" to safeThreads.toString()))
+                    }
+                }
             }
         }
 

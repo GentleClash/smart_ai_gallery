@@ -16,7 +16,7 @@ android {
         applicationId = "com.smartgallery"
         minSdk = 31
         targetSdk = 36
-        versionCode = 21
+        versionCode = 22
         versionName = "2.0.0"
         buildConfigField("boolean", "IS_DEV_BUILD", "false")
 

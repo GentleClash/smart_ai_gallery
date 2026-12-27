@@ -88,6 +88,19 @@ class AiIndexingWorker(
         val maxImages = inputData.getInt(KEY_MAX_IMAGES, Int.MAX_VALUE)
         val requestedModelId = inputData.getString(KEY_MODEL_ID)?.takeIf { it.isNotBlank() }
         val targetFolderName = inputData.getString(KEY_FOLDER_NAME)?.takeIf { it.isNotBlank() }
+        val rawTargetHashes = inputData.getStringArray(KEY_TARGET_HASHES)
+            ?.filter { it.isNotBlank() }
+            ?.distinct()
+            .orEmpty()
+        val targetHashes = if (isMicroBatch) {
+            drainPendingAutoDeltaHashes(applicationContext, rawTargetHashes)
+        } else {
+            rawTargetHashes
+        }
+        // Safety guard: auto-delta micro-batches must never fall back to scanning the old backlog
+        if (isMicroBatch && targetHashes.isEmpty()) {
+            return Result.success()
+        }
 
         // Prevent two WorkManager jobs from ever loading ONNX sessions concurrently
         if (!runMutex.tryLock()) {
@@ -225,6 +238,7 @@ class AiIndexingWorker(
                         settingsVisionBackend = settings.aiVisionBackend,
                         settingsVisionOpt = settings.aiVisionOptProfile,
                         targetFolderName = targetFolderName,
+                        targetHashes = targetHashes,
                         ignoredFoldersSet = settings.ignoredFolders,
                         ignoredFoldersList = ignoredFolders,
                         totalPublicImages = totalPublic,
@@ -246,6 +260,7 @@ class AiIndexingWorker(
                         dao = dao,
                         crashGuard = crashGuard,
                         targetFolderName = targetFolderName,
+                        targetHashes = targetHashes,
                         ignoredFoldersSet = settings.ignoredFolders,
                         ignoredFoldersList = ignoredFolders,
                         totalPublicImages = totalPublic,
@@ -494,6 +509,7 @@ class AiIndexingWorker(
         settingsVisionBackend: String,
         settingsVisionOpt: String,
         targetFolderName: String?,
+        targetHashes: List<String>,
         ignoredFoldersSet: Set<String>,
         ignoredFoldersList: List<String>,
         totalPublicImages: Int,
@@ -519,6 +535,7 @@ class AiIndexingWorker(
         } else {
             clip.fixedVisionOptProfile
         }
+        var targetFetched = false
 
         val spec = BatchModelSpec<VisionSessionHandle, PreparedVisionTensor, MediaEmbeddingEntity>(
             variant = variant,
@@ -533,6 +550,18 @@ class AiIndexingWorker(
             pauseConditionMessage = pauseConditionMessage,
             fetchPage = { lastHash, limit ->
                 when {
+                    targetHashes.isNotEmpty() -> {
+                        if (targetFetched) {
+                            emptyList()
+                        } else {
+                            targetFetched = true
+                            if (isManual) {
+                                dao.getPublicImagesByHashes(targetHashes)
+                            } else {
+                                dao.getUnindexedClipImagesByHashes(variant.modelId, targetHashes)
+                            }
+                        }
+                    }
                     targetFolderName != null && targetFolderName !in ignoredFoldersSet -> {
                         dao.getUnindexedImagesInFolderAfter(variant.modelId, targetFolderName, lastHash, limit)
                     }
@@ -600,6 +629,7 @@ class AiIndexingWorker(
         dao: GalleryDao,
         crashGuard: InferenceCrashGuard,
         targetFolderName: String?,
+        targetHashes: List<String>,
         ignoredFoldersSet: Set<String>,
         ignoredFoldersList: List<String>,
         totalPublicImages: Int,
@@ -613,8 +643,9 @@ class AiIndexingWorker(
         pauseConditionMessage: String,
         baseProgressMap: Map<String, Int>
     ): BatchModelOutcome {
-        var inPriorityPhase = targetFolderName == null
+        var inPriorityPhase = targetFolderName == null && targetHashes.isEmpty()
         var ocrCursor = ""
+        var targetFetched = false
 
         val spec = BatchModelSpec<OcrEngine, File, MediaOcrEntity>(
             variant = variant,
@@ -628,7 +659,22 @@ class AiIndexingWorker(
             canContinueCondition = canContinueCondition,
             pauseConditionMessage = pauseConditionMessage,
             fetchPage = { _, limit ->
-                if (targetFolderName != null) {
+                if (targetHashes.isNotEmpty()) {
+                    if (targetFetched) {
+                        emptyList()
+                    } else {
+                        targetFetched = true
+                        if (isManual) {
+                            dao.getPublicImagesByHashes(targetHashes)
+                        } else {
+                            dao.getUnindexedOcrImagesByHashes(
+                                modelId = variant.modelId,
+                                ocrBitmask = variant.indexBitmaskFlag,
+                                hashes = targetHashes
+                            )
+                        }
+                    }
+                } else if (targetFolderName != null) {
                     if (targetFolderName in ignoredFoldersSet) {
                         emptyList()
                     } else {
@@ -743,9 +789,37 @@ class AiIndexingWorker(
         const val KEY_MAX_IMAGES = "max_images"
         const val KEY_MODEL_ID = "model_id"
         const val KEY_FOLDER_NAME = "folder_name"
+        const val KEY_TARGET_HASHES = "target_hashes"
         const val AUTO_INDEX_DEBOUNCE_SECONDS = 10L
+        private const val AUTO_DELTA_PREFS = "ai_auto_delta_queue"
+        private const val KEY_PENDING_HASHES = "pending_hashes"
 
         private val runMutex = Mutex()
+        private val autoDeltaLock = Any()
+
+        private fun drainPendingAutoDeltaHashes(context: Context, inputHashes: List<String>): List<String> =
+            synchronized(autoDeltaLock) {
+                val prefs = context.applicationContext.getSharedPreferences(AUTO_DELTA_PREFS, Context.MODE_PRIVATE)
+                val stored = prefs.getStringSet(KEY_PENDING_HASHES, emptySet()).orEmpty()
+                if (stored.isNotEmpty()) {
+                    prefs.edit().remove(KEY_PENDING_HASHES).commit()
+                }
+                val merged = LinkedHashSet<String>(stored.size + inputHashes.size).apply {
+                    addAll(inputHashes)
+                    addAll(stored)
+                }
+                merged.toList()
+            }
+
+        private fun clearPendingAutoDeltaHashes(context: Context) {
+            synchronized(autoDeltaLock) {
+                context.applicationContext
+                    .getSharedPreferences(AUTO_DELTA_PREFS, Context.MODE_PRIVATE)
+                    .edit()
+                    .remove(KEY_PENDING_HASHES)
+                    .commit()
+            }
+        }
 
         /**
          * Schedules the strict background periodic job (charging, device idle, battery > 60%, < 38°C).
@@ -776,22 +850,26 @@ class AiIndexingWorker(
 
         /**
          * Enqueues an immediate manual indexing run. Passing `modelId = null` indexes all installed
-         * plugins sequentially (CLIP first, then OCR).
+         * plugins sequentially (CLIP first, then OCR). Passing [targetHashes] restricts the run to
+         * those exact images (e.g., single-image manual indexing from the viewer).
          */
         fun enqueueManualIndexing(
             context: Context,
             modelId: String? = null,
             maxImages: Int = Int.MAX_VALUE,
-            folderName: String? = null
+            folderName: String? = null,
+            targetHashes: List<String>? = null
         ) {
+            val cleanedHashes = targetHashes?.asSequence()?.filter { it.isNotBlank() }?.distinct()?.toList()
             val req = OneTimeWorkRequestBuilder<AiIndexingWorker>()
                 .setInputData(
                     workDataOf(
                         KEY_MANUAL_RUN to true,
                         KEY_MICRO_BATCH to false,
-                        KEY_MAX_IMAGES to maxImages,
+                        KEY_MAX_IMAGES to (cleanedHashes?.size ?: maxImages),
                         KEY_MODEL_ID to (modelId ?: ""),
-                        KEY_FOLDER_NAME to folderName
+                        KEY_FOLDER_NAME to folderName,
+                        KEY_TARGET_HASHES to cleanedHashes?.toTypedArray()
                     )
                 )
                 .build()
@@ -804,16 +882,36 @@ class AiIndexingWorker(
 
         /**
          * Debounced auto-indexing triggered after `MediaStoreSyncEngine` inserts new images.
-         * - Small deltas (<= 20 new images): runs after a 10s debounce if battery >= 30% and < 38°C.
-         * - Larger backlogs (> 20 new images): defers to the strict idle + charging + >60% job.
+         * - Merges exact newly inserted hashes into a pending set so photos arriving during the 10s
+         *   debounce are combined rather than dropped, and NEVER dips into the old backlog.
+         * - Small deltas (<= 20 new images): runs after 10s if battery >= 30% and < 38°C.
+         * - Larger backlogs (> 20 new images): clears pending set and defers to strict idle + charging.
          */
-        fun enqueueAutoDeltaIndexing(context: Context, newImageCount: Int) {
-            if (newImageCount <= 0) return
+        fun enqueueAutoDeltaIndexing(context: Context, newImageHashes: List<String>) {
+            val cleaned = newImageHashes.asSequence().filter { it.isNotBlank() }.distinct().toList()
+            if (cleaned.isEmpty()) return
             val appCtx = context.applicationContext
             val pluginManager = ModelPluginManager(appCtx)
             if (AiPluginRegistry.getInstalledVariants(pluginManager).isEmpty()) return
 
-            if (newImageCount > ThermalMonitor.MICRO_BATCH_MAX_IMAGES) {
+            val merged = synchronized(autoDeltaLock) {
+                val prefs = appCtx.getSharedPreferences(AUTO_DELTA_PREFS, Context.MODE_PRIVATE)
+                val existing = prefs.getStringSet(KEY_PENDING_HASHES, emptySet()).orEmpty()
+                val next = LinkedHashSet<String>(existing.size + cleaned.size).apply {
+                    addAll(existing)
+                    addAll(cleaned)
+                }
+                if (next.size > ThermalMonitor.MICRO_BATCH_MAX_IMAGES) {
+                    prefs.edit().remove(KEY_PENDING_HASHES).commit()
+                    null
+                } else {
+                    prefs.edit().putStringSet(KEY_PENDING_HASHES, HashSet(next)).commit()
+                    next.toList()
+                }
+            }
+
+            if (merged == null) {
+                WorkManager.getInstance(appCtx).cancelUniqueWork(UNIQUE_AUTO_DELTA_WORK)
                 scheduleIdleIndexing(appCtx, modelId = null)
                 return
             }
@@ -824,8 +922,9 @@ class AiIndexingWorker(
                     workDataOf(
                         KEY_MANUAL_RUN to false,
                         KEY_MICRO_BATCH to true,
-                        KEY_MAX_IMAGES to ThermalMonitor.MICRO_BATCH_MAX_IMAGES,
-                        KEY_MODEL_ID to ""
+                        KEY_MAX_IMAGES to merged.size,
+                        KEY_MODEL_ID to "",
+                        KEY_TARGET_HASHES to merged.toTypedArray()
                     )
                 )
                 .build()
@@ -837,6 +936,7 @@ class AiIndexingWorker(
         }
 
         fun cancelAll(context: Context) {
+            clearPendingAutoDeltaHashes(context)
             val wm = WorkManager.getInstance(context.applicationContext)
             wm.cancelUniqueWork(UNIQUE_MANUAL_WORK)
             wm.cancelUniqueWork(UNIQUE_AUTO_DELTA_WORK)
@@ -844,6 +944,7 @@ class AiIndexingWorker(
         }
 
         fun cancelManualOnly(context: Context) {
+            clearPendingAutoDeltaHashes(context)
             val wm = WorkManager.getInstance(context.applicationContext)
             wm.cancelUniqueWork(UNIQUE_MANUAL_WORK)
             wm.cancelUniqueWork(UNIQUE_AUTO_DELTA_WORK)

@@ -1008,6 +1008,55 @@ interface GalleryDao {
         limit: Int,
         folderName: String
     ): List<OcrSearchMatchRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.file_hash IN (:hashes)
+        """
+    )
+    suspend fun getPublicImagesByHashes(hashes: List<String>): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.file_hash IN (:hashes)
+          AND NOT EXISTS (
+              SELECT 1 FROM media_embeddings e
+              WHERE e.file_hash = m.file_hash AND e.model_id = :modelId
+          )
+        """
+    )
+    suspend fun getUnindexedClipImagesByHashes(
+        modelId: String,
+        hashes: List<String>
+    ): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.file_hash IN (:hashes)
+          AND (m.index_status & :ocrBitmask) = 0
+          AND NOT EXISTS (
+              SELECT 1 FROM media_ocr o
+              WHERE o.file_hash = m.file_hash AND o.model_id = :modelId
+          )
+        """
+    )
+    suspend fun getUnindexedOcrImagesByHashes(
+        modelId: String,
+        ocrBitmask: Int,
+        hashes: List<String>
+    ): List<MediaForIndexingRow>
 }
 
 data class MediaForIndexingRow(

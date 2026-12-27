@@ -51,7 +51,7 @@ class MediaStoreSyncEngine(
     private val database: SmartGalleryDatabase,
     private val dao: GalleryDao,
     private val appPreferences: AppPreferences? = null,
-    private val onNewImagesInserted: ((Int) -> Unit)? = null
+    private val onNewImagesInserted: ((List<String>) -> Unit)? = null
 ) {
 
     private companion object {
@@ -159,7 +159,7 @@ class MediaStoreSyncEngine(
             val nextIndex = AtomicInteger(0)
             val resultsChannel = Channel<ProcessedNewFile>(capacity = 512)
             var newFilesCount = 0
-            var newImagesCount = 0
+            val newImageHashes = ArrayList<String>()
 
             coroutineScope {
                 val producerJobs = List(workerCount) {
@@ -208,7 +208,7 @@ class MediaStoreSyncEngine(
                                     if (inserted.mimeType.startsWith("image/", ignoreCase = true) &&
                                         inserted.folderName !in ignoredFolders
                                     ) {
-                                        newImagesCount++
+                                        newImageHashes.add(inserted.fileHash)
                                     }
                                 }
                             }
@@ -299,8 +299,8 @@ class MediaStoreSyncEngine(
                 flushBatch()
             }
 
-            if (newImagesCount > 0) {
-                runCatching { onNewImagesInserted?.invoke(newImagesCount) }
+            if (newImageHashes.isNotEmpty()) {
+                runCatching { onNewImagesInserted?.invoke(newImageHashes) }
             }
             backfillMotionPhotosIfNeeded(existingByPath.values)
             newFilesCount

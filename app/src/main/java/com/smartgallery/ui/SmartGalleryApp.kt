@@ -329,9 +329,9 @@ fun SmartGalleryApp(
         if (!uiState.hasLoadedPreferences) return@LaunchedEffect
         val app = context.applicationContext as? SmartGalleryApplication
         hasInstalledAiModel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            app?.modelPluginManager?.getInstalledVariantForPlugin(
-                com.smartgallery.core.ai.AiPluginRegistry.MOBILECLIP2_PLUGIN_ID
-            ) != null
+            app != null && com.smartgallery.core.ai.AiPluginRegistry.getInstalledVariants(
+                app.modelPluginManager
+            ).isNotEmpty()
         }
     }
 
@@ -345,73 +345,34 @@ fun SmartGalleryApp(
         }
     }
 
+    val aiIndexProgress by com.smartgallery.core.ai.AiIndexingStateHolder.state.collectAsStateWithLifecycle()
+
     val indexSingleMediaForSmartSearch: (MediaFileEntity) -> Unit = { target ->
-        if (!isIndexingSingleViewerMedia) {
+        if (!isIndexingSingleViewerMedia && aiIndexProgress.phase != com.smartgallery.core.ai.AiIndexJobPhase.RUNNING) {
             val app = context.applicationContext as? SmartGalleryApplication
-            val variant = com.smartgallery.core.ai.AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
-            val clip = variant?.clipConfig
-            if (app == null || variant == null || clip == null) {
-                viewModel.showStatusMessage("Download a Smart Search model in Settings first")
+            if (app == null || hasInstalledAiModel != true) {
+                viewModel.showStatusMessage("Download an AI plugin in Settings first")
             } else {
-                isIndexingSingleViewerMedia = true
-                viewModel.showStatusMessage("Indexing photo for Smart Search…")
-                scope.launch {
-                    val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                        runCatching {
-                            val prep = com.smartgallery.core.ai.VisionPreprocessor.preprocessFile(
-                                target.filePath,
-                                target.exifOrientation
-                            ) ?: error("Could not decode image")
-                            val backend = if (BuildConfig.IS_DEV_BUILD) {
-                                com.smartgallery.core.ai.OrtBackend.entries.firstOrNull { it.name == uiState.aiVisionBackend }
-                                    ?: clip.fixedVisionBackend
-                            } else {
-                                clip.fixedVisionBackend
-                            }
-                            val opt = if (BuildConfig.IS_DEV_BUILD) {
-                                com.smartgallery.core.ai.OrtOptProfile.entries.firstOrNull { it.name == uiState.aiVisionOptProfile }
-                                    ?: clip.fixedVisionOptProfile
-                            } else {
-                                clip.fixedVisionOptProfile
-                            }
-                            val stats = app.mobileClipRuntime.openVisionSession(
-                                variant = variant,
-                                backend = backend,
-                                preferredOptProfile = opt
-                            ).session.use { session ->
-                                session.embed(prep.chwBuffer)
-                            }
-                            if (!stats.isValid) {
-                                error("Model returned invalid embedding (NaN/Inf=${stats.nanOrInfCount})")
-                            }
-                            val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
-                            val blob = com.smartgallery.core.ai.MobileClipRuntime.floatArrayToBlob(stats.normalized)
-                            dao.commitEmbeddingsBatch(
-                                embeddings = listOf(
-                                    com.smartgallery.data.local.entity.MediaEmbeddingEntity(
-                                        fileHash = target.fileHash,
-                                        modelId = variant.modelId,
-                                        dim = stats.outputDim,
-                                        embeddingBlob = blob,
-                                        indexedAt = System.currentTimeMillis()
-                                    )
-                                ),
-                                bitmask = variant.indexBitmaskFlag
-                            )
-                            dao.deleteFailureForMedia(target.fileHash, variant.modelId)
-                        }
-                    }
-                    isIndexingSingleViewerMedia = false
-                    outcome.onSuccess {
-                        if (uiState.activeViewerMedia?.fileHash == target.fileHash) {
-                            isCurrentViewerIndexedForAi = true
-                        }
-                        viewModel.showStatusMessage("Indexed for Smart Search")
-                    }.onFailure { err ->
-                        viewModel.showStatusMessage("Indexing failed: ${err.message ?: err.javaClass.simpleName}")
-                    }
+                val snap = com.smartgallery.core.ai.ThermalMonitor.readSnapshot(context)
+                if (com.smartgallery.core.ai.ThermalMonitor.isTooHotForManualStart(snap)) {
+                    viewModel.showStatusMessage("Phone is too hot (${String.format(Locale.US, "%.1f°C", snap.tempC)}). Wait until it cools below 38°C.")
+                } else {
+                    isIndexingSingleViewerMedia = true
+                    viewModel.showStatusMessage("Indexing photo…")
+                    com.smartgallery.core.ai.AiIndexingWorker.enqueueManualIndexing(
+                        context = context,
+                        modelId = null,
+                        targetHashes = listOf(target.fileHash)
+                    )
                 }
             }
+        }
+    }
+
+    LaunchedEffect(aiIndexProgress.phase) {
+        if (isIndexingSingleViewerMedia && aiIndexProgress.phase != com.smartgallery.core.ai.AiIndexJobPhase.RUNNING) {
+            isIndexingSingleViewerMedia = false
+            aiIndexProgress.message?.let { viewModel.showStatusMessage(it) }
         }
     }
 
@@ -1656,9 +1617,15 @@ fun SmartGalleryApp(
         ) {
             val viewerMedia = activeViewerMedia ?: lastViewerMedia
             if (viewerMedia != null) {
-                LaunchedEffect(viewerMedia.fileHash, uiState.activeAiModelId, hasInstalledAiModel) {
-                    val variant = com.smartgallery.core.ai.AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
-                    if (variant == null || hasInstalledAiModel != true ||
+                LaunchedEffect(
+                    viewerMedia.fileHash,
+                    uiState.activeAiModelId,
+                    hasInstalledAiModel,
+                    aiIndexProgress.phase,
+                    aiIndexProgress.modelProgressMap
+                ) {
+                    val app = context.applicationContext as? SmartGalleryApplication
+                    if (app == null || hasInstalledAiModel != true ||
                         viewerMedia.isPrivate != 0 || viewerMedia.isTrashed != 0 ||
                         viewerMedia.mimeType.startsWith("video/", ignoreCase = true)
                     ) {
@@ -1666,7 +1633,17 @@ fun SmartGalleryApp(
                     } else {
                         val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
                         isCurrentViewerIndexedForAi = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            dao.getEmbedding(viewerMedia.fileHash, variant.modelId) != null
+                            val installed = com.smartgallery.core.ai.AiPluginRegistry.getInstalledVariants(
+                                app.modelPluginManager
+                            )
+                            installed.isNotEmpty() && installed.all { v ->
+                                when (v.config) {
+                                    is com.smartgallery.core.ai.ClipModelConfig ->
+                                        dao.getEmbedding(viewerMedia.fileHash, v.modelId) != null
+                                    is com.smartgallery.core.ai.OcrModelConfig ->
+                                        dao.getOcrByHash(viewerMedia.fileHash) != null
+                                }
+                            }
                         }
                     }
                 }
@@ -1690,7 +1667,7 @@ fun SmartGalleryApp(
                     onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
                     onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) },
                     onMissingMedia = { target -> viewModel.reportMissingMedia(target.fileHash) },
-                    canIndexForAi = hasInstalledAiModel == true && !uiState.activeAiModelId.isNullOrBlank(),
+                    canIndexForAi = hasInstalledAiModel == true,
                     isCurrentMediaIndexedForAi = isCurrentViewerIndexedForAi,
                     isIndexingSingleMedia = isIndexingSingleViewerMedia,
                     onIndexForSmartSearch = indexSingleMediaForSmartSearch,

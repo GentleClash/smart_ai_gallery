@@ -165,6 +165,24 @@ internal fun OcrDevVerificationSection(
                 Text("Verify & benchmark", maxLines = 1)
             }
 
+            androidx.compose.material3.OutlinedButton(
+                enabled = isInstalled && !isRunning,
+                onClick = {
+                    isRunning = true
+                    scope.launch {
+                        val runner = OcrDevVerificationRunner(context, pluginManager, dao)
+                        report = runner.runSubmodelXnnpackIsolation(
+                            variant = variant,
+                            folderName = selectedTestFolder
+                        )
+                        isRunning = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text("Isolate XNNPACK (rec / det / cls)", maxLines = 1)
+            }
+
             if (!isInstalled) {
                 Text(
                     text = "Download PP-OCRv6 Small above to run verification checks.",

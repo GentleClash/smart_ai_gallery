@@ -67,8 +67,8 @@ class GalleryRepository(
         database = database,
         dao = dao,
         appPreferences = appPreferences,
-        onNewImagesInserted = { newImageCount ->
-            com.smartgallery.core.ai.AiIndexingWorker.enqueueAutoDeltaIndexing(context, newImageCount)
+        onNewImagesInserted = { newImageHashes ->
+            com.smartgallery.core.ai.AiIndexingWorker.enqueueAutoDeltaIndexing(context, newImageHashes)
         }
     )
 
