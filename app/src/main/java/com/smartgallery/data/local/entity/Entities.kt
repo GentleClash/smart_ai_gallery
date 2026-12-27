@@ -3,6 +3,8 @@ package com.smartgallery.data.local.entity
 import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.ForeignKey
+import androidx.room.Fts4
+import androidx.room.FtsOptions
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import kotlinx.serialization.Serializable
@@ -336,6 +338,64 @@ data class IndexingFailureEntity(
 
     @ColumnInfo(name = "attempts", defaultValue = "1")
     val attempts: Int = 1
+)
+
+/**
+ * 8. Text-only OCR output per media item (no bounding boxes stored).
+ * Uses an integer autoincrement PK required for `@Fts4` `rowid` content syncing, plus a unique
+ * `file_hash` index. Never use `OnConflictStrategy.REPLACE` — upsert while reusing `id` so FTS
+ * triggers never leave stale index entries.
+ */
+@Entity(
+    tableName = "media_ocr",
+    foreignKeys = [
+        ForeignKey(
+            entity = MediaFileEntity::class,
+            parentColumns = ["file_hash"],
+            childColumns = ["file_hash"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [
+        Index(value = ["file_hash"], unique = true),
+        Index(value = ["model_id"])
+    ]
+)
+data class MediaOcrEntity(
+    @PrimaryKey(autoGenerate = true)
+    @ColumnInfo(name = "id")
+    val id: Long = 0,
+
+    @ColumnInfo(name = "file_hash")
+    val fileHash: String,
+
+    @ColumnInfo(name = "model_id")
+    val modelId: String,
+
+    @ColumnInfo(name = "full_text")
+    val fullText: String,
+
+    @ColumnInfo(name = "word_count")
+    val wordCount: Int,
+
+    @ColumnInfo(name = "avg_confidence")
+    val avgConfidence: Float,
+
+    @ColumnInfo(name = "extracted_at")
+    val extractedAt: Long
+)
+
+/**
+ * 9. External-content FTS4 index mirroring `media_ocr.full_text` with the `unicode61` tokenizer.
+ */
+@Fts4(
+    contentEntity = MediaOcrEntity::class,
+    tokenizer = FtsOptions.TOKENIZER_UNICODE61
+)
+@Entity(tableName = "media_ocr_fts")
+data class MediaOcrFtsEntity(
+    @ColumnInfo(name = "full_text")
+    val fullText: String
 )
 
 /**

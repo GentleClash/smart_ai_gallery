@@ -12,6 +12,8 @@ import com.smartgallery.data.local.entity.DetectedFaceEntity
 import com.smartgallery.data.local.entity.IndexingFailureEntity
 import com.smartgallery.data.local.entity.MediaEmbeddingEntity
 import com.smartgallery.data.local.entity.MediaFileEntity
+import com.smartgallery.data.local.entity.MediaOcrEntity
+import com.smartgallery.data.local.entity.MediaOcrFtsEntity
 import com.smartgallery.data.local.entity.MediaTagEntity
 import com.smartgallery.data.local.entity.PersonClusterEntity
 
@@ -23,9 +25,11 @@ import com.smartgallery.data.local.entity.PersonClusterEntity
         ClusterConstraintEntity::class,
         MediaTagEntity::class,
         MediaEmbeddingEntity::class,
-        IndexingFailureEntity::class
+        IndexingFailureEntity::class,
+        MediaOcrEntity::class,
+        MediaOcrFtsEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class SmartGalleryDatabase : RoomDatabase() {
@@ -69,6 +73,23 @@ abstract class SmartGalleryDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `media_ocr` (`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `file_hash` TEXT NOT NULL, `model_id` TEXT NOT NULL, `full_text` TEXT NOT NULL, `word_count` INTEGER NOT NULL, `avg_confidence` REAL NOT NULL, `extracted_at` INTEGER NOT NULL, FOREIGN KEY(`file_hash`) REFERENCES `media_files`(`file_hash`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_media_ocr_file_hash` ON `media_ocr` (`file_hash`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_ocr_model_id` ON `media_ocr` (`model_id`)")
+                db.execSQL(
+                    "CREATE VIRTUAL TABLE IF NOT EXISTS `media_ocr_fts` USING FTS4(`full_text` TEXT NOT NULL, tokenize=unicode61, content=`media_ocr`)"
+                )
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_media_ocr_fts_BEFORE_UPDATE BEFORE UPDATE ON `media_ocr` BEGIN DELETE FROM `media_ocr_fts` WHERE `docid`=OLD.`rowid`; END")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_media_ocr_fts_BEFORE_DELETE BEFORE DELETE ON `media_ocr` BEGIN DELETE FROM `media_ocr_fts` WHERE `docid`=OLD.`rowid`; END")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_media_ocr_fts_AFTER_UPDATE AFTER UPDATE ON `media_ocr` BEGIN INSERT INTO `media_ocr_fts`(`docid`, `full_text`) VALUES (NEW.`rowid`, NEW.`full_text`); END")
+                db.execSQL("CREATE TRIGGER IF NOT EXISTS room_fts_content_sync_media_ocr_fts_AFTER_INSERT AFTER INSERT ON `media_ocr` BEGIN INSERT INTO `media_ocr_fts`(`docid`, `full_text`) VALUES (NEW.`rowid`, NEW.`full_text`); END")
+            }
+        }
+
         @Volatile
         private var INSTANCE: SmartGalleryDatabase? = null
 
@@ -84,9 +105,9 @@ abstract class SmartGalleryDatabase : RoomDatabase() {
                 SmartGalleryDatabase::class.java,
                 DB_NAME
             )
-                .addMigrations(MIGRATION_2_3)
+                .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                 .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
-                .fallbackToDestructiveMigration(dropAllTables = true)
+                .fallbackToDestructiveMigrationFrom(dropAllTables = true, 1)
                 .build()
         }
     }

@@ -358,9 +358,9 @@ class ModelPluginManager(context: Context) {
         }
 
     /**
-     * Deletes [variant] files from disk and, for OCR plugins, resets [variant.indexBitmaskFlag]
-     * (`index_status = index_status & ~16`) when [dao] is supplied so reinstalling OCR does not
-     * skip previously indexed photos. (Step 3 will also delete `media_ocr` rows here.)
+     * Deletes [variant] files from disk and, for OCR plugins, removes `media_ocr` rows and resets
+     * [variant.indexBitmaskFlag] (`index_status = index_status & ~16`) when [dao] is supplied so
+     * reinstalling OCR does not skip previously indexed photos.
      */
     suspend fun uninstallVariant(variant: PluginVariant, dao: GalleryDao? = null): Long =
         withContext(Dispatchers.IO) {
@@ -370,6 +370,7 @@ class ModelPluginManager(context: Context) {
                 dir.deleteRecursively()
             }
             if (dao != null && variant.config is OcrModelConfig) {
+                dao.deleteOcrForModel(variant.modelId)
                 dao.clearIndexStatusBit(variant.indexBitmaskFlag)
             }
             cleanupOrphanedTempFiles()

@@ -6,6 +6,7 @@ import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Transaction
+import androidx.room.Upsert
 import com.smartgallery.core.storage.StorageConstants
 import com.smartgallery.data.local.entity.ClusterConstraintEntity
 import com.smartgallery.data.local.entity.DetectedFaceEntity
@@ -13,6 +14,7 @@ import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.IndexingFailureEntity
 import com.smartgallery.data.local.entity.MediaEmbeddingEntity
 import com.smartgallery.data.local.entity.MediaFileEntity
+import com.smartgallery.data.local.entity.MediaOcrEntity
 import com.smartgallery.data.local.entity.MediaTagEntity
 import com.smartgallery.data.local.entity.PersonClusterEntity
 import kotlinx.coroutines.flow.Flow
@@ -679,6 +681,225 @@ interface GalleryDao {
 
     @Query("SELECT * FROM media_files WHERE file_hash IN (:fileHashes) AND is_private = 0 AND is_trashed = 0")
     suspend fun getPublicMediaByHashes(fileHashes: List<String>): List<MediaFileEntity>
+
+    // =========================================================================
+    // PP-OCRv6 Text Extraction & FTS4 Sync (NO OnConflictStrategy.REPLACE!)
+    // =========================================================================
+
+    @Query("SELECT id FROM media_ocr WHERE file_hash = :fileHash LIMIT 1")
+    suspend fun getOcrIdByHash(fileHash: String): Long?
+
+    @Query("SELECT * FROM media_ocr WHERE file_hash = :fileHash LIMIT 1")
+    suspend fun getOcrByHash(fileHash: String): MediaOcrEntity?
+
+    @Upsert
+    suspend fun upsertOcrRows(rows: List<MediaOcrEntity>)
+
+    /**
+     * Reuses the existing `media_ocr.id` when re-scanning an existing `file_hash` so `@Fts4`
+     * external-content triggers update cleanly with zero stale index entries.
+     * Explicitly marks textless rows (`word_count == 0`) with [bitmask] so they are never re-scanned.
+     */
+    @Transaction
+    suspend fun commitOcrBatch(rows: List<MediaOcrEntity>, bitmask: Int) {
+        if (rows.isEmpty()) return
+        val resolved = rows.map { row ->
+            val existingId = getOcrIdByHash(row.fileHash) ?: 0L
+            if (existingId > 0L) row.copy(id = existingId) else row
+        }
+        upsertOcrRows(resolved)
+        markIndexStatusBitBatch(resolved.map { it.fileHash }, bitmask)
+    }
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM media_ocr o
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE o.model_id = :modelId AND m.is_private = 0 AND m.is_trashed = 0
+        """
+    )
+    suspend fun getOcrCountForModel(modelId: String): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM media_ocr o
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE o.model_id = :modelId AND m.is_private = 0 AND m.is_trashed = 0
+          AND m.folder_name NOT IN (:ignoredFolders)
+        """
+    )
+    suspend fun getOcrCountForModelExcluding(modelId: String, ignoredFolders: List<String>): Int
+
+    @Query("DELETE FROM media_ocr WHERE model_id = :modelId")
+    suspend fun deleteOcrForModel(modelId: String): Int
+
+    @Query("DELETE FROM media_ocr WHERE file_hash = :fileHash")
+    suspend fun deleteOcrByHash(fileHash: String): Int
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND (m.index_status & :ocrBitmask) = 0
+          AND m.file_hash > :lastHash
+          AND (
+              LOWER(m.folder_name) LIKE '%screenshot%'
+              OR LOWER(m.folder_name) LIKE '%document%'
+              OR LOWER(m.folder_name) LIKE '%download%'
+              OR LOWER(m.folder_name) LIKE '%whatsapp%'
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_ocr o
+              WHERE o.file_hash = m.file_hash AND o.model_id = :modelId
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_indexing_failures f
+              WHERE f.file_hash = m.file_hash AND f.model_id = :modelId
+          )
+        ORDER BY m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedOcrPriorityImagesAfter(
+        modelId: String,
+        ocrBitmask: Int,
+        lastHash: String,
+        limit: Int
+    ): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND (m.index_status & :ocrBitmask) = 0
+          AND m.folder_name NOT IN (:ignoredFolders)
+          AND m.file_hash > :lastHash
+          AND (
+              LOWER(m.folder_name) LIKE '%screenshot%'
+              OR LOWER(m.folder_name) LIKE '%document%'
+              OR LOWER(m.folder_name) LIKE '%download%'
+              OR LOWER(m.folder_name) LIKE '%whatsapp%'
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_ocr o
+              WHERE o.file_hash = m.file_hash AND o.model_id = :modelId
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_indexing_failures f
+              WHERE f.file_hash = m.file_hash AND f.model_id = :modelId
+          )
+        ORDER BY m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedOcrPriorityImagesAfterExcluding(
+        modelId: String,
+        ocrBitmask: Int,
+        lastHash: String,
+        limit: Int,
+        ignoredFolders: List<String>
+    ): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND (m.index_status & :ocrBitmask) = 0
+          AND m.file_hash > :lastHash
+          AND NOT (
+              LOWER(m.folder_name) LIKE '%screenshot%'
+              OR LOWER(m.folder_name) LIKE '%document%'
+              OR LOWER(m.folder_name) LIKE '%download%'
+              OR LOWER(m.folder_name) LIKE '%whatsapp%'
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_ocr o
+              WHERE o.file_hash = m.file_hash AND o.model_id = :modelId
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_indexing_failures f
+              WHERE f.file_hash = m.file_hash AND f.model_id = :modelId
+          )
+        ORDER BY m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedOcrOtherImagesAfter(
+        modelId: String,
+        ocrBitmask: Int,
+        lastHash: String,
+        limit: Int
+    ): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND (m.index_status & :ocrBitmask) = 0
+          AND m.folder_name NOT IN (:ignoredFolders)
+          AND m.file_hash > :lastHash
+          AND NOT (
+              LOWER(m.folder_name) LIKE '%screenshot%'
+              OR LOWER(m.folder_name) LIKE '%document%'
+              OR LOWER(m.folder_name) LIKE '%download%'
+              OR LOWER(m.folder_name) LIKE '%whatsapp%'
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_ocr o
+              WHERE o.file_hash = m.file_hash AND o.model_id = :modelId
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_indexing_failures f
+              WHERE f.file_hash = m.file_hash AND f.model_id = :modelId
+          )
+        ORDER BY m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedOcrOtherImagesAfterExcluding(
+        modelId: String,
+        ocrBitmask: Int,
+        lastHash: String,
+        limit: Int,
+        ignoredFolders: List<String>
+    ): List<MediaForIndexingRow>
+
+    @Query(
+        """
+        SELECT m.file_hash AS file_hash, m.file_path AS file_path, m.mime_type AS mime_type,
+               m.exif_orientation AS exif_orientation, m.width AS width, m.height AS height
+        FROM media_files m
+        WHERE m.is_private = 0 AND m.is_trashed = 0 AND m.mime_type LIKE 'image/%'
+          AND m.folder_name = :folderName
+          AND (m.index_status & :ocrBitmask) = 0
+          AND m.file_hash > :lastHash
+          AND NOT EXISTS (
+              SELECT 1 FROM media_ocr o
+              WHERE o.file_hash = m.file_hash AND o.model_id = :modelId
+          )
+          AND NOT EXISTS (
+              SELECT 1 FROM media_indexing_failures f
+              WHERE f.file_hash = m.file_hash AND f.model_id = :modelId
+          )
+        ORDER BY m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun getUnindexedOcrImagesInFolderAfter(
+        modelId: String,
+        ocrBitmask: Int,
+        folderName: String,
+        lastHash: String,
+        limit: Int
+    ): List<MediaForIndexingRow>
 }
 
 data class MediaForIndexingRow(

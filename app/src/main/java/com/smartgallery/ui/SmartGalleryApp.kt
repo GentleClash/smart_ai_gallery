@@ -1457,6 +1457,7 @@ fun SmartGalleryApp(
                                                             dao.deleteEmbeddingsForModel(v.modelId)
                                                             dao.clearFailuresForModel(v.modelId)
                                                         } else if (v.config is com.smartgallery.core.ai.OcrModelConfig) {
+                                                            dao.deleteOcrForModel(v.modelId)
                                                             dao.clearIndexStatusBit(v.indexBitmaskFlag)
                                                         }
                                                     }
