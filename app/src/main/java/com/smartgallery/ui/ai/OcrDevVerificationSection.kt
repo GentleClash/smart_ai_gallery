@@ -52,7 +52,7 @@ import com.smartgallery.data.local.dao.GalleryDao
 import kotlinx.coroutines.launch
 
 /**
- * Dev-only verification card for PP-OCRv6 Small backed by [ModelPluginManager].
+ * Dev-only verification card for the OCR plugin backed by [ModelPluginManager].
  * Called exclusively inside `if (BuildConfig.IS_DEV_BUILD)` so R8 strips it from stable APKs.
  */
 @Composable
@@ -93,7 +93,7 @@ internal fun OcrDevVerificationSection(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Integrity, YAML parse, 0°/180°/90° A/B & DEFAULT_CPU (NO_OPT vs. BASIC_OPT)",
+                        text = "Integrity, YAML parse, 0°/180°/90° A/B & DEFAULT_CPU (NO_OPT / BASIC_OPT / ALL_OPT)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -165,27 +165,9 @@ internal fun OcrDevVerificationSection(
                 Text("Verify & benchmark", maxLines = 1)
             }
 
-            androidx.compose.material3.OutlinedButton(
-                enabled = isInstalled && !isRunning,
-                onClick = {
-                    isRunning = true
-                    scope.launch {
-                        val runner = OcrDevVerificationRunner(context, pluginManager, dao)
-                        report = runner.runSubmodelXnnpackIsolation(
-                            variant = variant,
-                            folderName = selectedTestFolder
-                        )
-                        isRunning = false
-                    }
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Isolate XNNPACK (rec / det / cls)", maxLines = 1)
-            }
-
             if (!isInstalled) {
                 Text(
-                    text = "Download PP-OCRv6 Small above to run verification checks.",
+                    text = "Download the English Fast OCR pack above to run verification checks.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -206,7 +188,7 @@ internal fun OcrDevVerificationSection(
                     )
                     TextButton(onClick = {
                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("PP-OCRv6 Small Dev Report", md))
+                        cm.setPrimaryClip(ClipData.newPlainText("OCR English Fast Dev Report", md))
                         Toast.makeText(context, "OCR report copied", Toast.LENGTH_SHORT).show()
                     }) {
                         Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))

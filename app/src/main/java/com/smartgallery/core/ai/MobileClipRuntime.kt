@@ -308,6 +308,11 @@ class MobileClipRuntime(private val pluginManager: ModelPluginManager) {
         return OrtSession.SessionOptions().apply {
             setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
             when (profile) {
+                OrtOptProfile.ALL_OPT -> {
+                    setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                    setCPUArenaAllocator(true)
+                    setMemoryPatternOptimization(true)
+                }
                 OrtOptProfile.BASIC_OPT -> {
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                     setCPUArenaAllocator(true)

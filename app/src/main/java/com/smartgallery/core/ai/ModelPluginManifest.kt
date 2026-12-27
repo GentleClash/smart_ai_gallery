@@ -18,6 +18,7 @@ enum class OrtBackend(val label: String) {
  * BASIC_OPT is attempted first; NO_OPT_NO_ARENA is the low-RAM fallback.
  */
 enum class OrtOptProfile(val label: String) {
+    ALL_OPT("ALL_OPT + Arena"),
     BASIC_OPT("BASIC_OPT + Arena"),
     NO_OPT_NO_ARENA("NO_OPT (No Arena)")
 }
@@ -120,7 +121,7 @@ object AiPluginRegistry {
     const val MOBILECLIP2_S2_ID = "mobileclip2-s2-fp16"
 
     const val PPOCRV6_PLUGIN_ID = "ppocrv6"
-    const val PPOCRV6_SMALL_ID = "ppocrv6-small-fp32"
+    const val PPOCR_EN_FAST_ID = "ppocr-en-fast-fp32"
 
     private const val MC2_BASE_URL =
         "https://huggingface.co/GentleClash/mobileclip2-onnx-fp16/resolve/v1.0.0"
@@ -257,31 +258,31 @@ object AiPluginRegistry {
         variants = listOf(MOBILECLIP2_S0, MOBILECLIP2_S2)
     )
 
-    val PPOCRV6_SMALL = PluginVariant(
+    val PPOCR_EN_FAST = PluginVariant(
         pluginId = PPOCRV6_PLUGIN_ID,
-        modelId = PPOCRV6_SMALL_ID,
-        variantLabel = "PP-OCRv6 Small (~35 MB FP32)",
-        shortDescription = "Detection + text-line orientation + recognition (~36.2 MiB FP32). Reads English, Latin, Chinese, and Japanese text.",
-        recommendedFor = "Screenshots, receipts, documents & photos with text",
+        modelId = PPOCR_EN_FAST_ID,
+        variantLabel = "English Fast (~16 MB FP32)",
+        shortDescription = "PP-OCRv6 tiny det + confidence-gated text-line ori + en PP-OCRv5 mobile rec (~15.7 MiB FP32). Optimized for English, numbers, symbols, and accented Latin.",
+        recommendedFor = "Fast offline English screenshots, receipts & documents",
         minRecommendedRamGb = 4,
         indexBitmaskFlag = IndexStatusBitmask.OCR_EXTRACTED,
         licenseName = "Apache-2.0",
-        licenseSummary = "Apache License 2.0 (PaddlePaddle). Optional local download (~36.2 MiB FP32); runs fully offline after download.",
+        licenseSummary = "Apache License 2.0 (PaddlePaddle). Optional local download (~15.7 MiB FP32); runs fully offline after download.",
         baseUrl = "https://huggingface.co/PaddlePaddle",
         files = listOf(
             PluginFileSpec(
-                relativePath = "PP-OCRv6_small_det_onnx/inference.onnx",
+                relativePath = "PP-OCRv6_tiny_det_onnx/inference.onnx",
                 localFileName = "det.onnx",
-                exactBytes = 9880512L,
-                sha256 = "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
-                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx"
+                exactBytes = 1780590L,
+                sha256 = "193bab7a04fca699a6c82e6abb5b81bdb28177f0abd4062552b04908dafb19f8",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.onnx"
             ),
             PluginFileSpec(
-                relativePath = "PP-OCRv6_small_det_onnx/inference.yml",
+                relativePath = "PP-OCRv6_tiny_det_onnx/inference.yml",
                 localFileName = "det_inference.yml",
-                exactBytes = 885L,
-                sha256 = "193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516",
-                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.yml"
+                exactBytes = 883L,
+                sha256 = "3ac018be6f97499a08faa3bbdeb33640968d9307f6736d152902747a9f259593",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx/resolve/2ba1506c0380b8f0b03dd142459aac66d4421f6c/inference.yml"
             ),
             PluginFileSpec(
                 relativePath = "PP-LCNet_x1_0_textline_ori_onnx/inference.onnx",
@@ -298,18 +299,18 @@ object AiPluginRegistry {
                 fullUrl = "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_textline_ori_onnx/resolve/7fdcf3cf7061163eda7183b224aa334bd33068f7/inference.yml"
             ),
             PluginFileSpec(
-                relativePath = "PP-OCRv6_small_rec_onnx/inference.onnx",
+                relativePath = "en_PP-OCRv5_mobile_rec_onnx/inference.onnx",
                 localFileName = "rec.onnx",
-                exactBytes = 21159378L,
-                sha256 = "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
-                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx"
+                exactBytes = 7848423L,
+                sha256 = "b5f833dfc5d0eb71da397b4efa06ebeee9b431b690a47d6af40d77d8eabc557f",
+                fullUrl = "https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b/inference.onnx"
             ),
             PluginFileSpec(
-                relativePath = "PP-OCRv6_small_rec_onnx/inference.yml",
+                relativePath = "en_PP-OCRv5_mobile_rec_onnx/inference.yml",
                 localFileName = "rec_inference.yml",
-                exactBytes = 150579L,
-                sha256 = "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
-                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml"
+                exactBytes = 3964L,
+                sha256 = "27e91d0582f40168aa218303c76e184bc78fa7a5d105aad0cfbad8458b441067",
+                fullUrl = "https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx/resolve/3fafbc3b5dcf93dd72add9f48368be8a3a2cd33b/inference.yml"
             )
         ),
         config = OcrModelConfig(
@@ -319,23 +320,23 @@ object AiPluginRegistry {
             clsConfigFileName = "cls_inference.yml",
             recFileName = "rec.onnx",
             recConfigFileName = "rec_inference.yml",
-            // Verified via Xiaomi 2511FPC34I Step 1 benchmark:
-            // XNNPACK degraded PP-OCRv6; DEFAULT_CPU + BASIC_OPT beat NO_OPT (10117ms vs 11174ms, ΔRAM 43.7MB vs 43.2MB, exactParity=true).
+            // Locked strictly to DEFAULT_CPU (XNNPACK crashes on PP-OCRv6/v5 on-device).
+            // BASIC_OPT until ALL_OPT vs BASIC_OPT vs NO_OPT benchmark confirms winner.
             fixedBackend = OrtBackend.DEFAULT_CPU,
             fixedOptProfile = OrtOptProfile.BASIC_OPT,
-            scriptCoverage = "English, Latin, Chinese & Japanese"
+            scriptCoverage = "English, digits, symbols & Latin"
         )
     )
 
     val PPOCRV6_PLUGIN = AiModelPlugin(
         pluginId = PPOCRV6_PLUGIN_ID,
-        displayName = "Text Recognition (PP-OCRv6 Small)",
-        summary = "Offline OCR for screenshots, documents & receipts (~35 MB FP32 • English, Latin, Chinese, Japanese).",
+        displayName = "Text Recognition (OCR)",
+        summary = "Fast offline OCR for English screenshots, documents & receipts (~16 MB FP32).",
         licenseName = "Apache-2.0",
-        licenseUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx",
-        sourceRepoUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx",
+        licenseUrl = "https://huggingface.co/PaddlePaddle/en_PP-OCRv5_mobile_rec_onnx",
+        sourceRepoUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_det_onnx",
         pinnedRevision = "pinned-sha",
-        variants = listOf(PPOCRV6_SMALL)
+        variants = listOf(PPOCR_EN_FAST)
     )
 
     val ALL_PLUGINS: List<AiModelPlugin> = listOf(MOBILECLIP2_PLUGIN, PPOCRV6_PLUGIN)

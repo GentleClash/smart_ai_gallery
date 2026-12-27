@@ -52,21 +52,6 @@ data class OcrSampleResult(
     val decodedPreview: String
 )
 
-data class OcrSubmodelBenchRow(
-    val label: String,
-    val detBackend: OrtBackend,
-    val clsBackend: OrtBackend,
-    val recBackend: OrtBackend,
-    val loadMs: Long = 0L,
-    val nativeDeltaMb: Float = 0f,
-    val detMs: Long = 0L,
-    val clsMs: Long = 0L,
-    val recMs: Long = 0L,
-    val totalMs: Long = 0L,
-    val exactMatchWithBaseline: Boolean = false,
-    val error: String? = null
-)
-
 data class OcrDevVerificationReport(
     val modelId: String,
     val generatedAtMs: Long,
@@ -74,14 +59,13 @@ data class OcrDevVerificationReport(
     val items: List<VerificationItemResult>,
     val orientationComparisons: List<OcrOrientationCompare> = emptyList(),
     val benchRows: List<OcrBenchRow> = emptyList(),
-    val submodelBenchRows: List<OcrSubmodelBenchRow> = emptyList(),
     val sampleResults: List<OcrSampleResult> = emptyList(),
     val recommendedConfig: String? = null
 ) {
     fun toMarkdown(): String = buildString {
-        appendLine("## PP-OCRv6 Small Dev Verification Report")
+        appendLine("## OCR English Fast Dev Verification Report")
         appendLine("- **App:** `${BuildConfig.VERSION_NAME}` (code ${BuildConfig.VERSION_CODE}, dev=${BuildConfig.IS_DEV_BUILD})")
-        appendLine("- **Model:** `$modelId` (~36.2 MiB FP32 • det≤${OcrEngine.MAX_DET_SIDE_PX}px, recBatch=${OcrEngine.REC_BATCH_SIZE}, clsGate<${OcrEngine.CLS_RETRY_CONF_THRESHOLD})")
+        appendLine("- **Model:** `$modelId` (~15.7 MiB FP32 • det≤${OcrEngine.MAX_DET_SIDE_PX}px, recBatch=${OcrEngine.REC_BATCH_SIZE}, clsGate<${OcrEngine.CLS_RETRY_CONF_THRESHOLD})")
         appendLine("- **Device:** $deviceSummary")
         appendLine()
         items.forEach { item ->
@@ -105,7 +89,7 @@ data class OcrDevVerificationReport(
         }
         if (benchRows.isNotEmpty()) {
             appendLine()
-            appendLine("### Optimization Profile Matrix (DEFAULT_CPU: NO_OPT vs. BASIC_OPT)")
+            appendLine("### Optimization Profile Matrix (DEFAULT_CPU: NO_OPT vs. BASIC_OPT vs. ALL_OPT)")
             benchRows.forEach { r ->
                 val name = "${r.backend.label} / ${r.optProfile.label}"
                 if (r.error != null) {
@@ -121,21 +105,6 @@ data class OcrDevVerificationReport(
             }
             recommendedConfig?.let {
                 appendLine("- Recommended OCR config: **$it**")
-            }
-        }
-        if (submodelBenchRows.isNotEmpty()) {
-            appendLine()
-            appendLine("### Per-Submodel XNNPACK Isolation (BASIC_OPT)")
-            submodelBenchRows.forEach { r ->
-                if (r.error != null) {
-                    appendLine("- `${r.label}` → ERROR: ${r.error}")
-                } else {
-                    appendLine(
-                        "- `${r.label}` → total=${r.totalMs}ms (det=${r.detMs}, cls=${r.clsMs}, rec=${r.recMs}), " +
-                            "load=${r.loadMs}ms, ΔRAM=${String.format(Locale.US, "%.1f", r.nativeDeltaMb)}MB, " +
-                            "exactParity=${r.exactMatchWithBaseline}"
-                    )
-                }
             }
         }
         if (sampleResults.isNotEmpty()) {
@@ -154,8 +123,8 @@ data class OcrDevVerificationReport(
 }
 
 /**
- * Dev-only verification runner for PP-OCRv6 Small (`OcrEngine`), backed directly by
- * [ModelPluginManager] and [AiPluginRegistry.PPOCRV6_SMALL].
+ * Dev-only verification runner for the English-focused OCR pack (`OcrEngine`), backed directly by
+ * [ModelPluginManager] and [AiPluginRegistry.PPOCR_EN_FAST].
  */
 class OcrDevVerificationRunner(
     private val context: Context,
@@ -174,10 +143,7 @@ class OcrDevVerificationRunner(
     private fun openEngine(
         variant: PluginVariant,
         profile: OrtOptProfile,
-        allowFallback: Boolean = false,
-        detBackend: OrtBackend = OcrEngine.LOCKED_BACKEND,
-        clsBackend: OrtBackend = OcrEngine.LOCKED_BACKEND,
-        recBackend: OrtBackend = OcrEngine.LOCKED_BACKEND
+        allowFallback: Boolean = false
     ): OcrEngine {
         val cfg = variant.requireOcrConfig()
         return OcrEngine.open(
@@ -188,107 +154,7 @@ class OcrDevVerificationRunner(
             recOnnxFile = pluginManager.getVariantFile(variant, cfg.recFileName),
             recYmlFile = pluginManager.getVariantFile(variant, cfg.recConfigFileName),
             preferredOptProfile = profile,
-            allowFallback = allowFallback,
-            detBackend = detBackend,
-            clsBackend = clsBackend,
-            recBackend = recBackend
-        )
-    }
-
-    /**
-     * Benchmarks `det`, `cls`, and `rec` individually on XNNPACK (keeping the other two on
-     * DEFAULT_CPU) so dev builds can pinpoint which submodel benefits or fails on XNNPACK.
-     */
-    suspend fun runSubmodelXnnpackIsolation(
-        variant: PluginVariant,
-        folderName: String? = null
-    ): OcrDevVerificationReport = withContext(Dispatchers.IO) {
-        val samples = if (!folderName.isNullOrBlank()) {
-            dao.getRecentPublicImagesInFolder(folderName, 1)
-        } else {
-            dao.getRecentPublicImages(1)
-        }
-        val sample = samples.firstOrNull()
-        val fallbackBmp = if (sample == null) {
-            renderTestTextBitmap(listOf("Smart AI Gallery 2026", "Receipt Total: \$42.50", "日本語テスト 中文测试"))
-        } else null
-
-        val rows = mutableListOf<OcrSubmodelBenchRow>()
-        val configs = listOf(
-            Triple("All DEFAULT_CPU (baseline)", OrtBackend.DEFAULT_CPU, OrtBackend.DEFAULT_CPU to OrtBackend.DEFAULT_CPU),
-            Triple("XNNPACK rec only", OrtBackend.DEFAULT_CPU, OrtBackend.DEFAULT_CPU to OrtBackend.XNNPACK),
-            Triple("XNNPACK det only", OrtBackend.XNNPACK, OrtBackend.DEFAULT_CPU to OrtBackend.DEFAULT_CPU),
-            Triple("XNNPACK cls only", OrtBackend.DEFAULT_CPU, OrtBackend.XNNPACK to OrtBackend.DEFAULT_CPU)
-        )
-        var baselineText: String? = null
-        try {
-            for ((label, detB, clsRec) in configs) {
-                val (clsB, recB) = clsRec
-                val beforeMb = nativeHeapMb()
-                val row = runCatching {
-                    openEngine(
-                        variant = variant,
-                        profile = OrtOptProfile.BASIC_OPT,
-                        allowFallback = false,
-                        detBackend = detB,
-                        clsBackend = clsB,
-                        recBackend = recB
-                    ).use { eng ->
-                        val deltaMb = (nativeHeapMb() - beforeMb).coerceAtLeast(0f)
-                        val res = if (sample != null) {
-                            eng.extractTextFromFile(
-                                sample.filePath,
-                                useAngleClassifier = true,
-                                fallbackExifOrientation = sample.exifOrientation
-                            ) ?: error("Could not decode sample image")
-                        } else {
-                            eng.extractTextFromBitmap(fallbackBmp!!, useAngleClassifier = true)
-                        }
-                        if (baselineText == null) baselineText = res.fullText
-                        OcrSubmodelBenchRow(
-                            label = label,
-                            detBackend = detB,
-                            clsBackend = clsB,
-                            recBackend = recB,
-                            loadMs = eng.loadMs,
-                            nativeDeltaMb = deltaMb,
-                            detMs = res.detMs,
-                            clsMs = res.clsMs,
-                            recMs = res.recMs,
-                            totalMs = res.totalMs,
-                            exactMatchWithBaseline = res.fullText == baselineText
-                        )
-                    }
-                }.getOrElse { err ->
-                    OcrSubmodelBenchRow(
-                        label = label,
-                        detBackend = detB,
-                        clsBackend = clsB,
-                        recBackend = recB,
-                        error = err.message ?: err.javaClass.simpleName
-                    )
-                }
-                rows += row
-            }
-        } finally {
-            fallbackBmp?.recycle()
-        }
-
-        val winner = rows.filter { it.error == null && it.exactMatchWithBaseline }.minByOrNull { it.totalMs }
-        OcrDevVerificationReport(
-            modelId = variant.modelId,
-            generatedAtMs = System.currentTimeMillis(),
-            deviceSummary = deviceSummary(),
-            items = listOf(
-                VerificationItemResult(
-                    "Isolation",
-                    "Per-submodel XNNPACK test",
-                    rows.any { it.error == null },
-                    "Sample: ${sample?.filePath?.substringAfterLast('/') ?: "synthetic"} • Winner: ${winner?.label ?: "none"}"
-                )
-            ),
-            submodelBenchRows = rows,
-            recommendedConfig = winner?.let { "${it.label} (${it.totalMs}ms)" }
+            allowFallback = allowFallback
         )
     }
 
@@ -339,7 +205,7 @@ class OcrDevVerificationRunner(
             detCfg.unclipRatio > 1.0f &&
             clsCfg.width == 160 && clsCfg.height == 80 &&
             recCfg.height == 48 &&
-            recCfg.characterDict.size >= 18_000
+            recCfg.characterDict.size >= 400
         items += VerificationItemResult(
             "YAML",
             "det/cls/rec config parse",
@@ -442,15 +308,16 @@ class OcrDevVerificationRunner(
             )
         }
 
-        // 7. DEFAULT_CPU optimization profile matrix (NO_OPT vs. BASIC_OPT)
+        // 7. DEFAULT_CPU optimization profile matrix (NO_OPT vs. BASIC_OPT vs. ALL_OPT)
         val matrixSample = samples.firstOrNull()
         val matrixFallbackBmp = if (matrixSample == null) {
-            renderTestTextBitmap(listOf("Smart AI Gallery 2026", "Receipt Total: \$42.50", "日本語テスト 中文测试"))
+            renderTestTextBitmap(listOf("Smart AI Gallery 2026", "Receipt Total: \$42.50", "Invoice #1234 • €99.50"))
         } else null
         try {
             val profiles = listOf(
                 OrtOptProfile.NO_OPT_NO_ARENA,
-                OrtOptProfile.BASIC_OPT
+                OrtOptProfile.BASIC_OPT,
+                OrtOptProfile.ALL_OPT
             )
             var baselineText: String? = null
             for (profile in profiles) {

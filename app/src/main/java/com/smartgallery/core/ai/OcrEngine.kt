@@ -51,15 +51,17 @@ data class OcrImageResult(
 )
 
 /**
- * Pure-Kotlin 3-stage PP-OCRv6 Small ONNX engine (`det` -> `cls` -> `rec` + CTC greedy decode).
+ * Pure-Kotlin 3-stage ONNX OCR engine (`det` -> `rec` + confidence-gated `cls` + CTC greedy decode).
  *
  * - Reads detection thresholds/unclip/normalization, orientation input size/normalization,
  *   and recognition normalization/character dictionary directly from the downloaded `inference.yml` files.
  * - Normalizes EXIF orientation before detection.
- * - Caps normal photos to ~1280 px on the longest edge via `inSampleSize`, while decoding tall
- *   scrolling screenshots at ~1080 px width in overlapping vertical tiles (~1280 px tall, 180 px
- *   overlap) via `BitmapRegionDecoder` and deduplicating repeated lines inside the overlap band.
- * - Rotates tall crops (`height >= 1.5 * width`) 90° before running the 0°/180° orientation classifier.
+ * - Caps normal photos to ~1280 px on the longest edge via `inSampleSize` (det input capped at 736 px),
+ *   while decoding tall scrolling screenshots at ~1080 px width in overlapping vertical tiles
+ *   (~1280 px tall, 180 px overlap) via `BitmapRegionDecoder` and deduplicating repeated lines inside
+ *   the overlap band.
+ * - Rotates tall crops (`height >= 1.5 * width`) 90° and runs the 0°/180° orientation classifier on
+ *   rotated or low-confidence (`< 0.70`) crops.
  */
 class OcrEngine private constructor(
     private val env: OrtEnvironment,
@@ -406,10 +408,14 @@ class OcrEngine private constructor(
             val detShape = longArrayOf(1L, 3L, detH.toLong(), detW.toLong())
             OnnxTensor.createTensor(env, FloatBuffer.wrap(detTensorData), detShape).use { input ->
                 detSession.run(mapOf(detInputName to input)).use { result ->
-                    val shape = (result[0].info as TensorInfo).shape
+                    val detTensor = result[0] as OnnxTensor
+                    val shape = (detTensor.info as TensorInfo).shape
                     outH = shape.getOrNull(2)?.toInt() ?: detH
                     outW = shape.getOrNull(3)?.toInt() ?: detW
-                    probMap = extractFlatFloats(result[0].value, outH * outW)
+                    val needed = outH * outW
+                    val fb = detTensor.floatBuffer
+                    probMap = FloatArray(needed)
+                    fb.get(probMap, 0, min(needed, fb.remaining()))
                 }
             }
         } finally {
@@ -589,25 +595,18 @@ class OcrEngine private constructor(
             val shape = longArrayOf(batchSize.toLong(), 3L, clsH.toLong(), clsW.toLong())
             OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorData), shape).use { input ->
                 session.run(mapOf(inputName to input)).use { out ->
-                    val batchValue = out[0].value
-                    val rows = batchValue as? Array<*>
-                    if (rows != null && rows.size >= batchSize && rows[0] is FloatArray) {
-                        for (b in 0 until batchSize) {
-                            val raw = rows[b] as FloatArray
-                            val probs = ensureProbabilities(raw)
-                            val p0 = probs.getOrElse(0) { 0f }
-                            val p180 = probs.getOrElse(idx180) { 0f }
-                            results[start + b] = (p180 > p0 && p180 >= CLS_FLIP_THRESHOLD) to max(p0, p180)
-                        }
-                    } else {
-                        val flat = extractFlatFloats(batchValue, batchSize * numClasses)
-                        for (b in 0 until batchSize) {
-                            val raw = FloatArray(numClasses) { c -> flat[b * numClasses + c] }
-                            val probs = ensureProbabilities(raw)
-                            val p0 = probs.getOrElse(0) { 0f }
-                            val p180 = probs.getOrElse(idx180) { 0f }
-                            results[start + b] = (p180 > p0 && p180 >= CLS_FLIP_THRESHOLD) to max(p0, p180)
-                        }
+                    val clsTensor = out[0] as OnnxTensor
+                    val fb = clsTensor.floatBuffer
+                    val basePos = fb.position()
+                    val available = fb.remaining()
+                    for (b in 0 until batchSize) {
+                        val rowBase = basePos + b * numClasses
+                        if (rowBase + numClasses - basePos > available) break
+                        val raw = FloatArray(numClasses) { c -> fb.get(rowBase + c) }
+                        val probs = ensureProbabilities(raw)
+                        val p0 = probs.getOrElse(0) { 0f }
+                        val p180 = probs.getOrElse(idx180) { 0f }
+                        results[start + b] = (p180 > p0 && p180 >= CLS_FLIP_THRESHOLD) to max(p0, p180)
                     }
                 }
             }
@@ -666,26 +665,26 @@ class OcrEngine private constructor(
             val shape = longArrayOf(batchSize.toLong(), recConfig.channels.toLong(), targetH.toLong(), batchMaxW.toLong())
             OnnxTensor.createTensor(env, FloatBuffer.wrap(tensorData), shape).use { input ->
                 recSession.run(mapOf(recInputName to input)).use { out ->
-                    val outShape = (out[0].info as TensorInfo).shape
+                    val recTensor = out[0] as OnnxTensor
+                    val outShape = (recTensor.info as TensorInfo).shape
                     val seqLen = outShape.getOrNull(1)?.toInt() ?: 0
                     val numClasses = outShape.getOrNull(2)?.toInt() ?: ctcVocab.size
                     if (seqLen > 0 && numClasses > 0) {
-                        val batchValue = out[0].value
-                        val batchRows = batchValue as? Array<*>
-                        if (batchRows != null && batchRows.size >= batchSize && batchRows[0] is Array<*>) {
+                        val fb = recTensor.floatBuffer
+                        val basePos = fb.position()
+                        val perItem = seqLen * numClasses
+                        if (fb.remaining() >= batchSize * perItem) {
+                            // Check ONCE per output tensor whether rec outputs probabilities vs raw logits
+                            val isProbabilities = checkIsProbabilityDistribution(fb, basePos, numClasses)
                             for (b in 0 until batchSize) {
-                                @Suppress("UNCHECKED_CAST")
-                                val seqRows = batchRows[b] as Array<FloatArray>
-                                results[sorted[start + b].origIndex] =
-                                    decodeCtcGreedyRows(seqRows, seqLen, numClasses, ctcVocab)
-                            }
-                        } else {
-                            val flat = extractFlatFloats(batchValue, batchSize * seqLen * numClasses)
-                            val perItem = seqLen * numClasses
-                            for (b in 0 until batchSize) {
-                                val slice = flat.copyOfRange(b * perItem, (b + 1) * perItem)
-                                results[sorted[start + b].origIndex] =
-                                    decodeCtcGreedy(slice, seqLen, numClasses, ctcVocab)
+                                results[sorted[start + b].origIndex] = decodeCtcGreedyBuffer(
+                                    fb = fb,
+                                    itemOffset = basePos + b * perItem,
+                                    seqLen = seqLen,
+                                    numClasses = numClasses,
+                                    vocab = ctcVocab,
+                                    isProbabilities = isProbabilities
+                                )
                             }
                         }
                     }
@@ -736,39 +735,51 @@ class OcrEngine private constructor(
         }
     }
 
-    private fun decodeCtcGreedyRows(
-        seqRows: Array<FloatArray>,
+    private fun checkIsProbabilityDistribution(
+        fb: FloatBuffer,
+        rowBase: Int,
+        numClasses: Int
+    ): Boolean {
+        var sum = 0.0
+        for (c in 0 until numClasses) {
+            val v = fb.get(rowBase + c)
+            if (v < -0.001f || v > 1.001f) return false
+            sum += v.toDouble()
+        }
+        return sum in 0.95..1.05
+    }
+
+    private fun decodeCtcGreedyBuffer(
+        fb: FloatBuffer,
+        itemOffset: Int,
         seqLen: Int,
         numClasses: Int,
-        vocab: List<String>
+        vocab: List<String>,
+        isProbabilities: Boolean
     ): Pair<String, Float> {
         val sb = StringBuilder(seqLen)
         var prevIdx = -1
         var confSum = 0.0
         var emitted = 0
 
-        val actualSeq = min(seqLen, seqRows.size)
-        for (t in 0 until actualSeq) {
-            val row = seqRows[t]
-            val actualClasses = min(numClasses, row.size)
+        for (t in 0 until seqLen) {
+            val rowBase = itemOffset + t * numClasses
             var bestIdx = 0
-            var bestVal = Float.NEGATIVE_INFINITY
-            var minVal = Float.POSITIVE_INFINITY
-            for (c in 0 until actualClasses) {
-                val v = row[c]
+            var bestVal = fb.get(rowBase)
+            for (c in 1 until numClasses) {
+                val v = fb.get(rowBase + c)
                 if (v > bestVal) {
                     bestVal = v
                     bestIdx = c
                 }
-                if (v < minVal) minVal = v
             }
             if (bestIdx != 0 && bestIdx != prevIdx && bestIdx < vocab.size) {
-                val prob = if (minVal >= -0.001f && bestVal <= 1.001f) {
+                val prob = if (isProbabilities) {
                     bestVal.coerceIn(0f, 1f)
                 } else {
                     var sumExp = 0.0
-                    for (c in 0 until actualClasses) {
-                        sumExp += exp((row[c] - bestVal).toDouble())
+                    for (c in 0 until numClasses) {
+                        sumExp += exp((fb.get(rowBase + c) - bestVal).toDouble())
                     }
                     (1.0 / sumExp.coerceAtLeast(1e-9)).toFloat()
                 }
@@ -1147,7 +1158,7 @@ class OcrEngine private constructor(
 
     companion object {
         const val MAX_NORMAL_LONG_EDGE_PX = 1280
-        const val MAX_DET_SIDE_PX = 960
+        const val MAX_DET_SIDE_PX = 736
         const val TARGET_TILE_WIDTH_PX = 1080
         const val TILE_HEIGHT_PX = 1280
         const val TILE_OVERLAP_PX = 180
@@ -1159,13 +1170,12 @@ class OcrEngine private constructor(
         const val CLS_BATCH_SIZE = 16
         const val DEFAULT_DROP_SCORE = 0.5f
 
-        // Production default locked to DEFAULT_CPU; dev runner can isolate XNNPACK per submodel
+        // Strictly locked to DEFAULT_CPU (XNNPACK crashes on PP-OCRv6/v5 on-device)
         val LOCKED_BACKEND: OrtBackend = OrtBackend.DEFAULT_CPU
 
         /**
-         * Opens det, cls, and rec ONNX sessions plus their YAML configs.
-         * All three submodels default to [LOCKED_BACKEND] (`DEFAULT_CPU`); dev isolation tests
-         * can override individual submodel backends without affecting production defaults.
+         * Opens det, cls, and rec ONNX sessions plus their YAML configs locked strictly to
+         * [LOCKED_BACKEND] (`DEFAULT_CPU`) with the requested optimization profile (optional NO_OPT fallback).
          */
         fun open(
             detOnnxFile: File,
@@ -1174,12 +1184,9 @@ class OcrEngine private constructor(
             clsYmlFile: File?,
             recOnnxFile: File,
             recYmlFile: File,
-            preferredOptProfile: OrtOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
+            preferredOptProfile: OrtOptProfile = OrtOptProfile.BASIC_OPT,
             threads: Int = min(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
-            allowFallback: Boolean = true,
-            detBackend: OrtBackend = LOCKED_BACKEND,
-            clsBackend: OrtBackend = LOCKED_BACKEND,
-            recBackend: OrtBackend = LOCKED_BACKEND
+            allowFallback: Boolean = true
         ): OcrEngine {
             val t0 = System.nanoTime()
             val env = OrtEnvironment.getEnvironment()
@@ -1190,29 +1197,29 @@ class OcrEngine private constructor(
             var usedProfile = preferredOptProfile
             var fallbackUsed = false
 
-            fun loadSingle(file: File, modelBackend: OrtBackend): Pair<OrtSession.SessionOptions, OrtSession> {
+            fun loadSingle(file: File): Pair<OrtSession.SessionOptions, OrtSession> {
                 return try {
-                    val opts = buildSessionOptions(usedProfile, threads, modelBackend)
+                    val opts = buildSessionOptions(usedProfile, threads)
                     val sess = env.createSession(file.absolutePath, opts)
                     opts to sess
                 } catch (err: Throwable) {
                     if (!allowFallback || usedProfile == OrtOptProfile.NO_OPT_NO_ARENA) throw err
                     usedProfile = OrtOptProfile.NO_OPT_NO_ARENA
                     fallbackUsed = true
-                    val opts = buildSessionOptions(usedProfile, threads, modelBackend)
+                    val opts = buildSessionOptions(usedProfile, threads)
                     val sess = env.createSession(file.absolutePath, opts)
                     opts to sess
                 }
             }
 
-            val (detOpts, detSess) = loadSingle(detOnnxFile, detBackend)
+            val (detOpts, detSess) = loadSingle(detOnnxFile)
             var clsPair: Pair<OrtSession.SessionOptions, OrtSession>? = null
             var recPair: Pair<OrtSession.SessionOptions, OrtSession>? = null
             try {
                 if (clsOnnxFile != null && clsOnnxFile.exists()) {
-                    clsPair = loadSingle(clsOnnxFile, clsBackend)
+                    clsPair = loadSingle(clsOnnxFile)
                 }
-                recPair = loadSingle(recOnnxFile, recBackend)
+                recPair = loadSingle(recOnnxFile)
 
                 val detIn = detSess.inputNames.firstOrNull() ?: "x"
                 val clsIn = clsPair?.second?.inputNames?.firstOrNull()
@@ -1255,13 +1262,17 @@ class OcrEngine private constructor(
 
         private fun buildSessionOptions(
             profile: OrtOptProfile,
-            threads: Int,
-            backend: OrtBackend
+            threads: Int
         ): OrtSession.SessionOptions {
             val safeThreads = threads.coerceIn(1, 8)
             return OrtSession.SessionOptions().apply {
                 setExecutionMode(OrtSession.SessionOptions.ExecutionMode.SEQUENTIAL)
                 when (profile) {
+                    OrtOptProfile.ALL_OPT -> {
+                        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                        setCPUArenaAllocator(true)
+                        setMemoryPatternOptimization(true)
+                    }
                     OrtOptProfile.BASIC_OPT -> {
                         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                         setCPUArenaAllocator(true)
@@ -1273,18 +1284,8 @@ class OcrEngine private constructor(
                         setMemoryPatternOptimization(false)
                     }
                 }
-                when (backend) {
-                    OrtBackend.DEFAULT_CPU -> {
-                        setIntraOpNumThreads(safeThreads)
-                        setInterOpNumThreads(1)
-                    }
-                    OrtBackend.XNNPACK -> {
-                        addConfigEntry("session.intra_op.allow_spinning", "0")
-                        setIntraOpNumThreads(1)
-                        setInterOpNumThreads(1)
-                        addXnnpack(mapOf("intra_op_num_threads" to safeThreads.toString()))
-                    }
-                }
+                setIntraOpNumThreads(safeThreads)
+                setInterOpNumThreads(1)
             }
         }
 
@@ -1563,26 +1564,6 @@ class OcrEngine private constructor(
             val inv = (1.0 / expSum.coerceAtLeast(1e-9)).toFloat()
             for (i in exps.indices) exps[i] *= inv
             return exps
-        }
-
-        private fun extractFlatFloats(value: Any?, expectedLen: Int): FloatArray {
-            val out = FloatArray(expectedLen)
-            var cursor = 0
-            fun visit(node: Any?) {
-                if (cursor >= expectedLen || node == null) return
-                when (node) {
-                    is FloatArray -> {
-                        val copy = min(node.size, expectedLen - cursor)
-                        System.arraycopy(node, 0, out, cursor, copy)
-                        cursor += copy
-                    }
-                    is Array<*> -> {
-                        for (child in node) visit(child)
-                    }
-                }
-            }
-            visit(value)
-            return out
         }
 
         internal fun countWordsAndCjkTokens(text: String): Int {

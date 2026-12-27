@@ -239,11 +239,23 @@ fun AiModelsScreen(
 
     fun startOcrDownload(target: PluginVariant) {
         scope.launch {
+            AiIndexingWorker.cancelManualOnly(context)
             val res = pluginManager.downloadVariant(target)
             res.onSuccess {
+                withContext(Dispatchers.IO) {
+                    val pluginDir = java.io.File(pluginManager.pluginsRootDir, target.pluginId)
+                    val oldDirs = pluginDir.listFiles()?.filter { it.isDirectory && it.name != target.modelId }.orEmpty()
+                    if (oldDirs.isNotEmpty()) {
+                        oldDirs.forEach { oldDir ->
+                            dao.deleteOcrForModel(oldDir.name)
+                            oldDir.deleteRecursively()
+                        }
+                        dao.clearIndexStatusBit(target.indexBitmaskFlag)
+                    }
+                }
                 refreshTick++
                 showPostDownloadChoice = target
-                onStatusMessage("PP-OCRv6 Small downloaded and verified")
+                onStatusMessage("OCR model pack downloaded and verified")
             }.onFailure { err ->
                 refreshTick++
                 if (err !is CancellationException) {
@@ -355,7 +367,7 @@ fun AiModelsScreen(
                 subtitle = ocrPlugin.summary,
                 statusText = installedOcrVariant?.let {
                     "$ocrIndexedCount / $totalPublicImages indexed • ${StorageProfiler.formatBytes(ocrDiskBytes)}"
-                } ?: "Not downloaded • ~35 MB FP32 • Tap to manage",
+                } ?: "Not downloaded • ~16 MB FP32 • Tap to manage",
                 isActive = installedOcrVariant != null,
                 onClick = { onExpandPlugin(ocrPlugin.pluginId) }
             )
@@ -389,10 +401,10 @@ fun AiModelsScreen(
     }
 
     // =========================================================================
-    // Expanded PP-OCRv6 Small Plugin Page
+    // Expanded OCR Plugin Page
     // =========================================================================
     if (expandedPluginId == ocrPlugin.pluginId) {
-        val ocrVariant = AiPluginRegistry.PPOCRV6_SMALL
+        val ocrVariant = AiPluginRegistry.PPOCR_EN_FAST
         val ocrConfig = ocrVariant.requireOcrConfig()
         val isOcrInstalled = installedOcrVariant?.modelId == ocrVariant.modelId
         val ocrProgress = downloadProgress?.takeIf { it.modelId == ocrVariant.modelId }
@@ -435,7 +447,7 @@ fun AiModelsScreen(
                         }
                     }
                     Text(
-                        text = "Runs completely offline on your device (~35 MB FP32 across detection, text-line orientation, and recognition models). Device RAM: ${String.format(Locale.US, "%.1f GB", totalRamGb)}.",
+                        text = "Runs completely offline on your device (~16 MB FP32 across tiny detection, text-line orientation, and mobile English recognition models). Device RAM: ${String.format(Locale.US, "%.1f GB", totalRamGb)}.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
