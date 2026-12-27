@@ -66,7 +66,10 @@ class GalleryRepository(
         context = context,
         database = database,
         dao = dao,
-        appPreferences = appPreferences
+        appPreferences = appPreferences,
+        onNewImagesInserted = { newImageCount ->
+            com.smartgallery.core.ai.AiIndexingWorker.enqueueAutoDeltaIndexing(context, newImageCount)
+        }
     )
 
     private val repositoryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

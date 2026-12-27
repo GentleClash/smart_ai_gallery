@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
@@ -49,7 +50,8 @@ class MediaStoreSyncEngine(
     private val context: Context,
     private val database: SmartGalleryDatabase,
     private val dao: GalleryDao,
-    private val appPreferences: AppPreferences? = null
+    private val appPreferences: AppPreferences? = null,
+    private val onNewImagesInserted: ((Int) -> Unit)? = null
 ) {
 
     private companion object {
@@ -151,11 +153,13 @@ class MediaStoreSyncEngine(
                 return@withContext 0
             }
 
+            val ignoredFolders = appPreferences?.settings?.first()?.ignoredFolders.orEmpty()
             val cpuCores = Runtime.getRuntime().availableProcessors()
             val workerCount = (cpuCores - 2).coerceIn(2, 6).coerceAtMost(newCandidates.size)
             val nextIndex = AtomicInteger(0)
             val resultsChannel = Channel<ProcessedNewFile>(capacity = 512)
             var newFilesCount = 0
+            var newImagesCount = 0
 
             coroutineScope {
                 val producerJobs = List(workerCount) {
@@ -197,8 +201,16 @@ class MediaStoreSyncEngine(
                         }
                         if (pendingInserts.isNotEmpty()) {
                             val rowIds = dao.insertMediaBatchIgnore(pendingInserts)
-                            for (rowId in rowIds) {
-                                if (rowId != -1L) newFilesCount++
+                            for (i in rowIds.indices) {
+                                if (rowIds[i] != -1L) {
+                                    newFilesCount++
+                                    val inserted = pendingInserts[i]
+                                    if (inserted.mimeType.startsWith("image/", ignoreCase = true) &&
+                                        inserted.folderName !in ignoredFolders
+                                    ) {
+                                        newImagesCount++
+                                    }
+                                }
                             }
                         }
                     }
@@ -287,6 +299,9 @@ class MediaStoreSyncEngine(
                 flushBatch()
             }
 
+            if (newImagesCount > 0) {
+                runCatching { onNewImagesInserted?.invoke(newImagesCount) }
+            }
             backfillMotionPhotosIfNeeded(existingByPath.values)
             newFilesCount
         } finally {
