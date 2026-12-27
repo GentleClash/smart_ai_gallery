@@ -5,10 +5,13 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import com.smartgallery.core.storage.StorageConstants
 import com.smartgallery.data.local.entity.ClusterConstraintEntity
 import com.smartgallery.data.local.entity.DetectedFaceEntity
 import com.smartgallery.data.local.entity.FolderSummary
+import com.smartgallery.data.local.entity.IndexingFailureEntity
+import com.smartgallery.data.local.entity.MediaEmbeddingEntity
 import com.smartgallery.data.local.entity.MediaFileEntity
 import com.smartgallery.data.local.entity.MediaTagEntity
 import com.smartgallery.data.local.entity.PersonClusterEntity
@@ -442,7 +445,7 @@ interface GalleryDao {
     suspend fun getFailureCountForModel(modelId: String): Int
 
     @Query("SELECT * FROM media_indexing_failures WHERE model_id = :modelId ORDER BY failed_at DESC LIMIT 50")
-    suspend fun getFailuresForModel(modelId: String): List<com.smartgallery.data.local.entity.IndexingFailureEntity>
+    suspend fun getFailuresForModel(modelId: String): List<IndexingFailureEntity>
 
     @Query("DELETE FROM media_indexing_failures WHERE model_id = :modelId")
     suspend fun clearFailuresForModel(modelId: String)
@@ -451,7 +454,7 @@ interface GalleryDao {
     suspend fun deleteFailureForMedia(fileHash: String, modelId: String)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertIndexingFailure(failure: com.smartgallery.data.local.entity.IndexingFailureEntity)
+    suspend fun upsertIndexingFailure(failure: IndexingFailureEntity)
 
     @Query(
         """
@@ -592,14 +595,14 @@ interface GalleryDao {
     suspend fun findRotatedSampleImage(): MediaForIndexingRow?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun upsertEmbeddingsBatch(embeddings: List<com.smartgallery.data.local.entity.MediaEmbeddingEntity>)
+    suspend fun upsertEmbeddingsBatch(embeddings: List<MediaEmbeddingEntity>)
 
     @Query("UPDATE media_files SET index_status = index_status | :bitmask WHERE file_hash IN (:fileHashes)")
     suspend fun markIndexStatusBitBatch(fileHashes: List<String>, bitmask: Int)
 
-    @androidx.room.Transaction
+    @Transaction
     suspend fun commitEmbeddingsBatch(
-        embeddings: List<com.smartgallery.data.local.entity.MediaEmbeddingEntity>,
+        embeddings: List<MediaEmbeddingEntity>,
         bitmask: Int
     ) {
         if (embeddings.isEmpty()) return
@@ -611,7 +614,7 @@ interface GalleryDao {
     suspend fun getEmbedding(
         fileHash: String,
         modelId: String
-    ): com.smartgallery.data.local.entity.MediaEmbeddingEntity?
+    ): MediaEmbeddingEntity?
 
     @Query(
         """
