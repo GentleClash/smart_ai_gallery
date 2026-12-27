@@ -45,6 +45,14 @@ class SmartGalleryApplication : Application(), SingletonImageLoader.Factory {
         )
     }
 
+    val unifiedSearchCoordinator: com.smartgallery.core.ai.UnifiedSearchCoordinator by lazy {
+        com.smartgallery.core.ai.UnifiedSearchCoordinator(
+            dao = com.smartgallery.data.local.SmartGalleryDatabase.getInstance(this).galleryDao(),
+            semanticSearchEngine = semanticSearchEngine,
+            pluginManager = modelPluginManager
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         TrashPurgeWorker.schedulePeriodicPurge(this)

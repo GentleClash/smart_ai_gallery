@@ -225,9 +225,46 @@ fun GallerySearchOverlayHost(
     var lastSearchShowRecents by remember { mutableStateOf(false) }
     var lastSearchFolders by remember { mutableStateOf<List<FolderSummary>>(emptyList()) }
     var lastSearchMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
-    var semanticHits by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
+    var lastSearchTextSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var ocrResult by remember { mutableStateOf(com.smartgallery.core.ai.UnifiedSearchResult()) }
+    var semanticResult by remember { mutableStateOf(com.smartgallery.core.ai.UnifiedSearchResult()) }
     var semanticStatusHint by remember { mutableStateOf<String?>(null) }
 
+    // Fast offline OCR search (FTS4 MATCH for Latin/English, LIKE fallback for Chinese/Japanese)
+    LaunchedEffect(
+        inSearch,
+        uiState.activeTab,
+        uiState.selectedFolder,
+        uiState.searchQuery,
+        uiState.ignoredFolders
+    ) {
+        val q = uiState.searchQuery.trim()
+        val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
+        val app = context.applicationContext as? SmartGalleryApplication
+        if (!inSearch || isAlbumNameSearch || q.isEmpty() || app == null) {
+            ocrResult = com.smartgallery.core.ai.UnifiedSearchResult()
+            return@LaunchedEffect
+        }
+        delay(120L)
+        val folderScope = if (inFolderDetail) uiState.selectedFolder else null
+        val allowed = if (uiState.activeTab == GalleryTab.FAVORITES) {
+            favoriteMedia.map { it.fileHash }.toSet()
+        } else {
+            null
+        }
+        ocrResult = app.unifiedSearchCoordinator.searchAiAndOcr(
+            query = q,
+            clipVariant = null,
+            clipBackend = null,
+            clipOptProfile = null,
+            folderName = folderScope,
+            ignoredFolders = uiState.ignoredFolders,
+            allowedHashes = allowed,
+            runSemantic = false
+        )
+    }
+
+    // Semantic MobileCLIP2 search (debounced on Timeline when CLIP is installed)
     LaunchedEffect(
         inSearch,
         uiState.activeTab,
@@ -244,7 +281,7 @@ fun GallerySearchOverlayHost(
         if (!inSearch || uiState.activeTab != GalleryTab.TIMELINE || q.length < 2 || variant == null || clip == null || app == null ||
             !app.modelPluginManager.isVariantInstalledQuick(variant)
         ) {
-            semanticHits = emptyList()
+            semanticResult = com.smartgallery.core.ai.UnifiedSearchResult()
             semanticStatusHint = null
             return@LaunchedEffect
         }
@@ -262,39 +299,39 @@ fun GallerySearchOverlayHost(
         } else {
             clip.fixedTextOptProfile
         }
-        val result = runCatching {
-            app.semanticSearchEngine.search(
-                variant = variant,
-                query = q,
-                backend = backend,
-                optProfile = opt,
-                topK = 24,
-                minScore = 0.18f,
-                ignoredFolders = uiState.ignoredFolders
-            )
-        }
-        result.onSuccess { scoredHits ->
-            semanticHits = scoredHits.map { it.media }
-            semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) {
-                if (scoredHits.isNotEmpty()) {
-                    val topScore = String.format(Locale.US, "%.3f", scoredHits.first().score)
-                    "AI search (${variant.variantLabel}): ${scoredHits.size} match(es), top $topScore"
-                } else {
-                    "AI search (${variant.variantLabel}): 0 matches ≥ 0.18"
-                }
-            } else if (scoredHits.isNotEmpty()) {
-                "Smart search: ${scoredHits.size} match(es)"
-            } else {
-                null
+        val res = app.unifiedSearchCoordinator.searchAiAndOcr(
+            query = q,
+            clipVariant = variant,
+            clipBackend = backend,
+            clipOptProfile = opt,
+            ignoredFolders = uiState.ignoredFolders,
+            runSemantic = true,
+            semanticTopK = 24,
+            semanticMinScore = 0.18f
+        )
+        semanticResult = res
+        semanticStatusHint = when {
+            res.semanticError != null && BuildConfig.IS_DEV_BUILD ->
+                "AI search error: ${res.semanticError}"
+            BuildConfig.IS_DEV_BUILD && res.semanticHits.isNotEmpty() -> {
+                val topScore = String.format(Locale.US, "%.3f", res.semanticHits.first().score)
+                "AI search (${variant.variantLabel}): ${res.semanticHits.size} match(es), top $topScore"
             }
-        }.onFailure { err ->
-            semanticHits = emptyList()
-            semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) {
-                "AI search error: ${err.message ?: err.javaClass.simpleName}"
-            } else {
-                null
-            }
+            BuildConfig.IS_DEV_BUILD ->
+                "AI search (${variant.variantLabel}): 0 matches ≥ 0.18"
+            res.semanticHits.isNotEmpty() ->
+                "Smart search: ${res.semanticHits.size} match(es)"
+            else -> null
         }
+    }
+
+    val combinedHint = remember(ocrResult.totalOcrCount, ocrResult.ocrError, semanticStatusHint) {
+        val textPart = when {
+            ocrResult.totalOcrCount > 0 -> "Text match: ${ocrResult.totalOcrCount}"
+            ocrResult.ocrError != null && BuildConfig.IS_DEV_BUILD -> "OCR search error: ${ocrResult.ocrError}"
+            else -> null
+        }
+        listOfNotNull(textPart, semanticStatusHint).joinToString(" • ").ifEmpty { null }
     }
 
     if (inSearch) {
@@ -313,40 +350,41 @@ fun GallerySearchOverlayHost(
             if (!isAlbumNameSearch || q.isEmpty()) emptyList()
             else folders.filter { it.folderName.contains(q, ignoreCase = true) }
         }
+        lastSearchTextSnippets = if (q.isEmpty() || isAlbumNameSearch) {
+            emptyMap()
+        } else {
+            ocrResult.textMatchSnippets
+        }
         lastSearchMedia = remember(
             uiState.activeTab,
             inFolderDetail,
             q,
             timelineSearchResults,
-            semanticHits,
+            ocrResult,
+            semanticResult,
             activeFolderMedia,
             favoriteMedia
         ) {
             if (q.isEmpty() || isAlbumNameSearch) {
                 emptyList()
-            } else when {
-                inFolderDetail -> activeFolderMedia.filter {
-                    File(it.filePath).name.contains(q, ignoreCase = true)
-                }
-                uiState.activeTab == GalleryTab.FAVORITES -> favoriteMedia.filter {
-                    File(it.filePath).name.contains(q, ignoreCase = true) ||
-                        it.folderName.contains(q, ignoreCase = true)
-                }
-                else -> {
-                    if (semanticHits.isEmpty()) {
-                        timelineSearchResults
-                    } else {
-                        val seen = HashSet<String>(timelineSearchResults.size + semanticHits.size)
-                        buildList {
-                            for (m in timelineSearchResults) {
-                                if (seen.add(m.fileHash)) add(m)
-                            }
-                            for (m in semanticHits) {
-                                if (seen.add(m.fileHash)) add(m)
-                            }
-                        }
+            } else {
+                val mergedOcrAndSemantic = com.smartgallery.core.ai.UnifiedSearchResult(
+                    ocrExactMatches = ocrResult.ocrExactMatches,
+                    ocrPrefixMatches = ocrResult.ocrPrefixMatches,
+                    semanticHits = if (uiState.activeTab == GalleryTab.TIMELINE) semanticResult.semanticHits else emptyList(),
+                    textMatchSnippets = ocrResult.textMatchSnippets
+                )
+                val lexical = when {
+                    inFolderDetail -> activeFolderMedia.filter {
+                        File(it.filePath).name.contains(q, ignoreCase = true)
                     }
+                    uiState.activeTab == GalleryTab.FAVORITES -> favoriteMedia.filter {
+                        File(it.filePath).name.contains(q, ignoreCase = true) ||
+                            it.folderName.contains(q, ignoreCase = true)
+                    }
+                    else -> timelineSearchResults
                 }
+                mergedOcrAndSemantic.mergeWithLexical(lexical)
             }
         }
     }
@@ -366,7 +404,8 @@ fun GallerySearchOverlayHost(
             matchedFolders = lastSearchFolders,
             matchedMedia = lastSearchMedia,
             gridColumns = uiState.gridColumns,
-            statusHint = semanticStatusHint,
+            statusHint = combinedHint,
+            textMatchSnippets = lastSearchTextSnippets,
             onQueryChange = { viewModel.updateSearchQuery(it) },
             onSubmitQuery = { query ->
                 if (uiState.activeTab == GalleryTab.TIMELINE) {

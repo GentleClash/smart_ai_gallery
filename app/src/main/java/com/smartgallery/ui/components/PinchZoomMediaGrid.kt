@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MotionPhotosOn
@@ -79,6 +80,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
@@ -125,6 +127,7 @@ fun PinchZoomMediaGrid(
     selectionMode: Boolean = selectedHashes.isNotEmpty(),
     onSelectionChanged: ((Set<String>) -> Unit)? = null,
     onMediaLoadError: ((MediaFileEntity) -> Unit)? = null,
+    textMatchSnippets: Map<String, String> = emptyMap(),
     topContentPadding: androidx.compose.ui.unit.Dp = 0.dp,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     emptyTitle: String = "No photos or videos yet",
@@ -380,6 +383,8 @@ fun PinchZoomMediaGrid(
                                     isHighlighted = entry.media.fileHash == highlightedFileHash,
                                     selectionMode = currentSelectionMode,
                                     isSelected = isSelected,
+                                    textMatchSnippet = textMatchSnippets[entry.media.fileHash],
+                                    showSnippetLabel = currentColumns <= 3,
                                     onClick = {
                                         if (currentSelectionMode && currentOnSelectionChanged != null) {
                                             val next = if (isSelected) {
@@ -751,6 +756,8 @@ private fun MediaGridCell(
     isHighlighted: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
+    textMatchSnippet: String? = null,
+    showSnippetLabel: Boolean = true,
     onClick: () -> Unit,
     onLoadError: (() -> Unit)? = null
 ) {
@@ -869,10 +876,11 @@ private fun MediaGridCell(
         }
 
         if (media.isFavorite == 1 || media.isPrivate == 1) {
+            val hasFullTextPill = !selectionMode && showSnippetLabel && !textMatchSnippet.isNullOrBlank()
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .padding(6.dp),
+                    .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = if (hasFullTextPill) 28.dp else 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 if (media.isFavorite == 1) {
@@ -902,6 +910,42 @@ private fun MediaGridCell(
                             modifier = Modifier.size(12.dp)
                         )
                     }
+                }
+            }
+        }
+
+        if (!selectionMode && !textMatchSnippet.isNullOrBlank()) {
+            val alignModifier = if (showSnippetLabel) {
+                Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 4.dp)
+            } else {
+                Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(6.dp)
+            }
+            Row(
+                modifier = alignModifier
+                    .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = if (showSnippetLabel) 6.dp else 4.dp, vertical = 3.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.DocumentScanner,
+                    contentDescription = "Text match",
+                    tint = Color.White,
+                    modifier = Modifier.size(11.dp)
+                )
+                if (showSnippetLabel) {
+                    Text(
+                        text = textMatchSnippet,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }

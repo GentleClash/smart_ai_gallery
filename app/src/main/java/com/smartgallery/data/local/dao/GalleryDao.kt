@@ -900,6 +900,114 @@ interface GalleryDao {
         lastHash: String,
         limit: Int
     ): List<MediaForIndexingRow>
+
+    // Strict privacy & trash filter: Vault and Trash rows can never appear in OCR matches or snippets
+    @Query(
+        """
+        SELECT m.*, o.full_text AS ocr_text
+        FROM media_ocr_fts f
+        INNER JOIN media_ocr o ON o.id = f.docid
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE media_ocr_fts MATCH :ftsQuery
+          AND m.is_private = 0 AND m.is_trashed = 0
+          AND o.word_count > 0
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchOcrFts(ftsQuery: String, limit: Int): List<OcrSearchMatchRow>
+
+    @Query(
+        """
+        SELECT m.*, o.full_text AS ocr_text
+        FROM media_ocr_fts f
+        INNER JOIN media_ocr o ON o.id = f.docid
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE media_ocr_fts MATCH :ftsQuery
+          AND m.is_private = 0 AND m.is_trashed = 0
+          AND o.word_count > 0
+          AND m.folder_name NOT IN (:ignoredFolders)
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchOcrFtsExcluding(
+        ftsQuery: String,
+        limit: Int,
+        ignoredFolders: List<String>
+    ): List<OcrSearchMatchRow>
+
+    @Query(
+        """
+        SELECT m.*, o.full_text AS ocr_text
+        FROM media_ocr_fts f
+        INNER JOIN media_ocr o ON o.id = f.docid
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE media_ocr_fts MATCH :ftsQuery
+          AND m.is_private = 0 AND m.is_trashed = 0
+          AND o.word_count > 0
+          AND m.folder_name = :folderName
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchOcrFtsInFolder(
+        ftsQuery: String,
+        limit: Int,
+        folderName: String
+    ): List<OcrSearchMatchRow>
+
+    @Query(
+        """
+        SELECT m.*, o.full_text AS ocr_text
+        FROM media_ocr o
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE o.full_text LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+          AND m.is_private = 0 AND m.is_trashed = 0
+          AND o.word_count > 0
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchOcrLike(escapedQuery: String, limit: Int): List<OcrSearchMatchRow>
+
+    @Query(
+        """
+        SELECT m.*, o.full_text AS ocr_text
+        FROM media_ocr o
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE o.full_text LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+          AND m.is_private = 0 AND m.is_trashed = 0
+          AND o.word_count > 0
+          AND m.folder_name NOT IN (:ignoredFolders)
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchOcrLikeExcluding(
+        escapedQuery: String,
+        limit: Int,
+        ignoredFolders: List<String>
+    ): List<OcrSearchMatchRow>
+
+    @Query(
+        """
+        SELECT m.*, o.full_text AS ocr_text
+        FROM media_ocr o
+        INNER JOIN media_files m ON m.file_hash = o.file_hash
+        WHERE o.full_text LIKE '%' || :escapedQuery || '%' ESCAPE '\'
+          AND m.is_private = 0 AND m.is_trashed = 0
+          AND o.word_count > 0
+          AND m.folder_name = :folderName
+        ORDER BY m.date_modified DESC, m.file_hash ASC
+        LIMIT :limit
+        """
+    )
+    suspend fun searchOcrLikeInFolder(
+        escapedQuery: String,
+        limit: Int,
+        folderName: String
+    ): List<OcrSearchMatchRow>
 }
 
 data class MediaForIndexingRow(
@@ -914,4 +1022,9 @@ data class MediaForIndexingRow(
 data class EmbeddingScanRow(
     @ColumnInfo(name = "file_hash") val fileHash: String,
     @ColumnInfo(name = "embedding_blob") val embeddingBlob: ByteArray
+)
+
+data class OcrSearchMatchRow(
+    @androidx.room.Embedded val media: MediaFileEntity,
+    @ColumnInfo(name = "ocr_text") val ocrText: String
 )
