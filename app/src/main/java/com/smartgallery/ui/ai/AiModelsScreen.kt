@@ -551,6 +551,12 @@ fun AiModelsScreen(
                     }
                 }
             )
+
+            OcrDevVerificationSection(
+                dao = dao,
+                selectedTestFolder = selectedTestFolder,
+                onStatusMessage = onStatusMessage
+            )
         }
 
         Spacer(modifier = Modifier.height(16.dp))
