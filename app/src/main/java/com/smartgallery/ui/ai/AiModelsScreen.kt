@@ -20,8 +20,11 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -108,8 +111,10 @@ fun AiModelsScreen(
     var installedClipVariant by remember { mutableStateOf<PluginVariant?>(null) }
     var installedOcrVariant by remember { mutableStateOf<PluginVariant?>(null) }
     var embeddedCount by remember { mutableIntStateOf(0) }
+    var ocrIndexedCount by remember { mutableIntStateOf(0) }
     var totalPublicImages by remember { mutableIntStateOf(0) }
     var failureCount by remember { mutableIntStateOf(0) }
+    var ocrFailureCount by remember { mutableIntStateOf(0) }
     var failuresList by remember { mutableStateOf<List<IndexingFailureEntity>>(emptyList()) }
     var clipDiskBytes by remember { mutableStateOf(0L) }
     var ocrDiskBytes by remember { mutableStateOf(0L) }
@@ -120,6 +125,7 @@ fun AiModelsScreen(
     var pendingSwitchVariant by remember { mutableStateOf<PluginVariant?>(null) }
     var showPostDownloadChoice by remember { mutableStateOf<PluginVariant?>(null) }
     var showManualHeatWarning by remember { mutableStateOf<PluginVariant?>(null) }
+    var showManualHeatWarningAll by remember { mutableStateOf(false) }
     var confirmUninstallVariant by remember { mutableStateOf<PluginVariant?>(null) }
 
     // Dev-only state
@@ -140,7 +146,14 @@ fun AiModelsScreen(
     val visionOpt = OrtOptProfile.entries.firstOrNull { it.name == visionOptProfileName } ?: OrtOptProfile.NO_OPT_NO_ARENA
     val textOpt = OrtOptProfile.entries.firstOrNull { it.name == textOptProfileName } ?: OrtOptProfile.BASIC_OPT
 
-    LaunchedEffect(refreshTick, indexProgress.phase, indexProgress.totalIndexedForModel, activeModelId, ignoredFolders) {
+    LaunchedEffect(
+        refreshTick,
+        indexProgress.phase,
+        indexProgress.totalIndexedForModel,
+        indexProgress.modelProgressMap,
+        activeModelId,
+        ignoredFolders
+    ) {
         withContext(Dispatchers.IO) {
             val ignoredList = ignoredFolders.toList()
             val clipInstalled = pluginManager.getInstalledVariantForPlugin(AiPluginRegistry.MOBILECLIP2_PLUGIN_ID)
@@ -171,6 +184,17 @@ fun AiModelsScreen(
                 embeddedCount = 0
                 failureCount = 0
                 failuresList = emptyList()
+            }
+            if (ocrInstalled != null) {
+                ocrIndexedCount = if (ignoredList.isEmpty()) {
+                    dao.getOcrCountForModel(ocrInstalled.modelId)
+                } else {
+                    dao.getOcrCountForModelExcluding(ocrInstalled.modelId, ignoredList)
+                }
+                ocrFailureCount = dao.getFailureCountForModel(ocrInstalled.modelId)
+            } else {
+                ocrIndexedCount = 0
+                ocrFailureCount = 0
             }
         }
         thermal = ThermalMonitor.readSnapshot(context)
@@ -218,6 +242,7 @@ fun AiModelsScreen(
             val res = pluginManager.downloadVariant(target)
             res.onSuccess {
                 refreshTick++
+                showPostDownloadChoice = target
                 onStatusMessage("PP-OCRv6 Small downloaded and verified")
             }.onFailure { err ->
                 refreshTick++
@@ -230,7 +255,7 @@ fun AiModelsScreen(
         }
     }
 
-    fun triggerManualIndexing(target: PluginVariant, maxImages: Int = Int.MAX_VALUE, folderName: String? = null) {
+    fun triggerManualIndexing(target: PluginVariant?, maxImages: Int = Int.MAX_VALUE, folderName: String? = null) {
         val snap = ThermalMonitor.readSnapshot(context)
         thermal = snap
         if (ThermalMonitor.isTooHotForManualStart(snap)) {
@@ -238,17 +263,20 @@ fun AiModelsScreen(
             return
         }
         onSetScheduleMode("MANUAL")
-        AiIndexingWorker.enqueueManualIndexing(context, target.modelId, maxImages, folderName)
+        AiIndexingWorker.enqueueManualIndexing(context, target?.modelId, maxImages, folderName)
         val scopeLabel = if (!folderName.isNullOrBlank()) " in '$folderName'" else ""
         onStatusMessage(
-            if (maxImages < Int.MAX_VALUE) "Queued up to $maxImages-photo indexing run$scopeLabel"
-            else "Started photo indexing$scopeLabel"
+            when {
+                maxImages < Int.MAX_VALUE -> "Queued up to $maxImages-photo indexing run$scopeLabel"
+                target == null -> "Started indexing for installed plugins$scopeLabel"
+                else -> "Started photo indexing$scopeLabel"
+            }
         )
     }
 
-    fun triggerIdleScheduling(target: PluginVariant) {
+    fun triggerIdleScheduling(target: PluginVariant?) {
         onSetScheduleMode("IDLE_CHARGING")
-        AiIndexingWorker.scheduleIdleIndexing(context, target.modelId)
+        AiIndexingWorker.scheduleIdleIndexing(context, target?.modelId)
         onStatusMessage("Scheduled to index when idle, charging, >60%, and under 38°C")
     }
 
@@ -256,9 +284,34 @@ fun AiModelsScreen(
     val ocrPlugin = AiPluginRegistry.PPOCRV6_PLUGIN
 
     // =========================================================================
-    // Collapsed Plugin Landing List
+    // Collapsed Plugin Landing List (with lifted multi-model indexing card)
     // =========================================================================
     if (expandedPluginId == null) {
+        val indexingRows = buildList {
+            installedClipVariant?.let { v ->
+                add(
+                    ModelIndexingRowStatus(
+                        modelId = v.modelId,
+                        label = "Smart Search (${v.variantLabel.substringBefore(" ")})",
+                        indexedCount = maxOf(embeddedCount, indexProgress.modelProgressMap[v.modelId] ?: 0),
+                        failureCount = failureCount,
+                        isActiveNow = indexProgress.modelId == v.modelId
+                    )
+                )
+            }
+            installedOcrVariant?.let { v ->
+                add(
+                    ModelIndexingRowStatus(
+                        modelId = v.modelId,
+                        label = "Text Recognition (OCR)",
+                        indexedCount = maxOf(ocrIndexedCount, indexProgress.modelProgressMap[v.modelId] ?: 0),
+                        failureCount = ocrFailureCount,
+                        isActiveNow = indexProgress.modelId == v.modelId
+                    )
+                )
+            }
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -266,6 +319,25 @@ fun AiModelsScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (indexingRows.isNotEmpty()) {
+                IndexingControlPanel(
+                    rows = indexingRows,
+                    totalPublicImages = totalPublicImages,
+                    totalDiskBytes = clipDiskBytes + ocrDiskBytes,
+                    thermal = thermal,
+                    indexProgress = indexProgress,
+                    crashStatus = crashStatus,
+                    onIndexAllNow = { showManualHeatWarningAll = true },
+                    onScheduleAllIdle = { triggerIdleScheduling(null) },
+                    onStopManual = { AiIndexingWorker.cancelManualOnly(context) },
+                    onResetCrashGuard = {
+                        crashGuard.reset()
+                        crashStatus = crashGuard.getStatus()
+                        onStatusMessage("Crash guard reset")
+                    }
+                )
+            }
+
             PluginSummaryCard(
                 icon = Icons.Default.AutoAwesome,
                 title = if (BuildConfig.IS_DEV_BUILD) "Smart Search using AI (DEV)" else "Smart Search using AI",
@@ -282,12 +354,37 @@ fun AiModelsScreen(
                 title = if (BuildConfig.IS_DEV_BUILD) "Text Recognition — OCR (DEV)" else "Text Recognition (OCR)",
                 subtitle = ocrPlugin.summary,
                 statusText = installedOcrVariant?.let {
-                    "Installed • ${StorageProfiler.formatBytes(ocrDiskBytes)}"
+                    "$ocrIndexedCount / $totalPublicImages indexed • ${StorageProfiler.formatBytes(ocrDiskBytes)}"
                 } ?: "Not downloaded • ~35 MB FP32 • Tap to manage",
                 isActive = installedOcrVariant != null,
                 onClick = { onExpandPlugin(ocrPlugin.pluginId) }
             )
         }
+
+        AiModelsDialogs(
+            diskBytes = clipDiskBytes + ocrDiskBytes,
+            postDownloadChoice = null,
+            manualHeatWarning = null,
+            manualHeatWarningAll = showManualHeatWarningAll,
+            pendingSwitchVariant = null,
+            confirmUninstallVariant = null,
+            showTestAlbumPicker = false,
+            availableFolders = availableFolders,
+            onDismissPostDownload = {},
+            onChooseIdleScheduling = {},
+            onChooseManualFromPostDownload = {},
+            onDismissHeatWarning = { showManualHeatWarningAll = false },
+            onConfirmManualIndexing = {
+                showManualHeatWarningAll = false
+                triggerManualIndexing(null)
+            },
+            onDismissSwitchVariant = {},
+            onConfirmSwitchVariant = {},
+            onDismissUninstall = {},
+            onConfirmUninstall = {},
+            onSelectTestAlbum = {},
+            onDismissTestAlbumPicker = {}
+        )
         return
     }
 
@@ -419,13 +516,24 @@ fun AiModelsScreen(
                                 }
                             }
                         } else {
-                            OutlinedButton(
+                            FilledTonalButton(
+                                enabled = indexProgress.phase != AiIndexJobPhase.RUNNING,
+                                onClick = { showManualHeatWarning = ocrVariant }
+                            ) {
+                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Index now")
+                            }
+                            OutlinedButton(onClick = { triggerIdleScheduling(ocrVariant) }) {
+                                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Idle schedule")
+                            }
+                            TextButton(
                                 onClick = { confirmUninstallVariant = ocrVariant },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
                             ) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Uninstall (${StorageProfiler.formatBytes(ocrDiskBytes)})")
                             }
                         }
                     }
@@ -451,23 +559,33 @@ fun AiModelsScreen(
 
         AiModelsDialogs(
             diskBytes = ocrDiskBytes,
-            postDownloadChoice = null,
-            manualHeatWarning = null,
+            postDownloadChoice = showPostDownloadChoice?.takeIf { it.modelId == ocrVariant.modelId },
+            manualHeatWarning = showManualHeatWarning?.takeIf { it.modelId == ocrVariant.modelId },
             pendingSwitchVariant = null,
             confirmUninstallVariant = confirmUninstallVariant,
             showTestAlbumPicker = showTestAlbumPicker,
             availableFolders = availableFolders,
-            onDismissPostDownload = {},
-            onChooseIdleScheduling = {},
-            onChooseManualFromPostDownload = {},
-            onDismissHeatWarning = {},
-            onConfirmManualIndexing = {},
+            onDismissPostDownload = { showPostDownloadChoice = null },
+            onChooseIdleScheduling = { variant ->
+                showPostDownloadChoice = null
+                triggerIdleScheduling(variant)
+            },
+            onChooseManualFromPostDownload = { variant ->
+                showPostDownloadChoice = null
+                showManualHeatWarning = variant
+            },
+            onDismissHeatWarning = { showManualHeatWarning = null },
+            onConfirmManualIndexing = { variant ->
+                showManualHeatWarning = null
+                triggerManualIndexing(variant)
+            },
             onDismissSwitchVariant = {},
             onConfirmSwitchVariant = {},
             onDismissUninstall = { confirmUninstallVariant = null },
             onConfirmUninstall = { variant ->
                 confirmUninstallVariant = null
                 scope.launch {
+                    AiIndexingWorker.cancelManualOnly(context)
                     val freed = pluginManager.uninstallVariant(variant, dao)
                     refreshTick++
                     onStatusMessage("Uninstalled OCR — freed ${StorageProfiler.formatBytes(freed)}")
@@ -587,25 +705,6 @@ fun AiModelsScreen(
                 onIndexNowClick = { showManualHeatWarning = variant },
                 onIdleScheduleClick = { triggerIdleScheduling(variant) },
                 onUninstallClick = { confirmUninstallVariant = variant }
-            )
-        }
-
-        installedClipVariant?.let { active ->
-            IndexingControlPanel(
-                activeVariant = active,
-                embeddedCount = embeddedCount,
-                totalPublicImages = totalPublicImages,
-                diskBytes = clipDiskBytes,
-                thermal = thermal,
-                failureCount = failureCount,
-                indexProgress = indexProgress,
-                crashStatus = crashStatus,
-                onStopManual = { AiIndexingWorker.cancelManualOnly(context) },
-                onResetCrashGuard = {
-                    crashGuard.reset()
-                    crashStatus = crashGuard.getStatus()
-                    onStatusMessage("Crash guard reset")
-                }
             )
         }
 

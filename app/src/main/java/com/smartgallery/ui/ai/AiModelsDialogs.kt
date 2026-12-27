@@ -11,6 +11,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import com.smartgallery.BuildConfig
+import com.smartgallery.core.ai.OcrModelConfig
 import com.smartgallery.core.ai.PluginVariant
 import com.smartgallery.core.storage.StorageProfiler
 import com.smartgallery.ui.components.AlbumPickerSheet
@@ -20,6 +21,7 @@ internal fun AiModelsDialogs(
     diskBytes: Long,
     postDownloadChoice: PluginVariant?,
     manualHeatWarning: PluginVariant?,
+    manualHeatWarningAll: Boolean = false,
     pendingSwitchVariant: PluginVariant?,
     confirmUninstallVariant: PluginVariant?,
     showTestAlbumPicker: Boolean,
@@ -28,7 +30,7 @@ internal fun AiModelsDialogs(
     onChooseIdleScheduling: (PluginVariant) -> Unit,
     onChooseManualFromPostDownload: (PluginVariant) -> Unit,
     onDismissHeatWarning: () -> Unit,
-    onConfirmManualIndexing: (PluginVariant) -> Unit,
+    onConfirmManualIndexing: (PluginVariant?) -> Unit,
     onDismissSwitchVariant: () -> Unit,
     onConfirmSwitchVariant: (PluginVariant) -> Unit,
     onDismissUninstall: () -> Unit,
@@ -61,8 +63,8 @@ internal fun AiModelsDialogs(
         )
     }
 
-    // Manual "Index now" heat warning dialog
-    manualHeatWarning?.let { variant ->
+    // Manual "Index now" heat warning dialog (single variant or all installed plugins)
+    if (manualHeatWarning != null || manualHeatWarningAll) {
         AlertDialog(
             onDismissRequest = onDismissHeatWarning,
             icon = { Icon(Icons.Default.Thermostat, contentDescription = null) },
@@ -74,7 +76,7 @@ internal fun AiModelsDialogs(
                 )
             },
             confirmButton = {
-                Button(onClick = { onConfirmManualIndexing(variant) }) {
+                Button(onClick = { onConfirmManualIndexing(manualHeatWarning) }) {
                     Text("Start indexing")
                 }
             },
@@ -112,12 +114,13 @@ internal fun AiModelsDialogs(
 
     // Uninstall confirmation dialog
     confirmUninstallVariant?.let { variant ->
+        val dataLabel = if (variant.config is OcrModelConfig) "extracted text index" else "cached embeddings"
         AlertDialog(
             onDismissRequest = onDismissUninstall,
             title = { Text("Uninstall ${variant.variantLabel}?") },
             text = {
                 Text(
-                    "This deletes the downloaded model files (${StorageProfiler.formatBytes(diskBytes)}) and removes its cached embeddings."
+                    "This deletes the downloaded model files (${StorageProfiler.formatBytes(diskBytes)}) and removes its $dataLabel."
                 )
             },
             confirmButton = {

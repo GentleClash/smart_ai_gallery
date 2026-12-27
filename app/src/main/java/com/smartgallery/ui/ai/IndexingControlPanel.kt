@@ -11,8 +11,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -26,32 +29,43 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.smartgallery.core.ai.AiIndexJobPhase
 import com.smartgallery.core.ai.AiIndexingProgressState
-import com.smartgallery.core.ai.PluginVariant
 import com.smartgallery.core.ai.CrashGuardStatus
 import com.smartgallery.core.ai.ThermalBatterySnapshot
 import com.smartgallery.core.ai.ThermalMonitor
 import com.smartgallery.core.storage.StorageProfiler
 import java.util.Locale
 
+internal data class ModelIndexingRowStatus(
+    val modelId: String,
+    val label: String,
+    val indexedCount: Int,
+    val failureCount: Int,
+    val isActiveNow: Boolean
+)
+
 @Composable
 internal fun IndexingControlPanel(
-    activeVariant: PluginVariant,
-    embeddedCount: Int,
+    rows: List<ModelIndexingRowStatus>,
     totalPublicImages: Int,
-    diskBytes: Long,
+    totalDiskBytes: Long,
     thermal: ThermalBatterySnapshot,
-    failureCount: Int,
     indexProgress: AiIndexingProgressState,
     crashStatus: CrashGuardStatus,
+    onIndexAllNow: () -> Unit,
+    onScheduleAllIdle: () -> Unit,
     onStopManual: () -> Unit,
     onResetCrashGuard: () -> Unit
 ) {
+    val isRunning = indexProgress.phase == AiIndexJobPhase.RUNNING
+    val totalFailures = rows.sumOf { it.failureCount }
+    val disabledRow = rows.firstOrNull { crashStatus.disabledModelId == it.modelId }
+
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(14.dp),
+        shape = RoundedCornerShape(16.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -59,23 +73,47 @@ internal fun IndexingControlPanel(
             ) {
                 Text(
                     text = "Photo indexing",
-                    style = MaterialTheme.typography.titleSmall,
+                    style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = "$embeddedCount / $totalPublicImages",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                if (isRunning && !indexProgress.activeModelLabel.isNullOrBlank()) {
+                    Text(
+                        text = indexProgress.activeModelLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
-            val fraction = if (totalPublicImages > 0) {
-                (embeddedCount.toFloat() / totalPublicImages.toFloat()).coerceIn(0f, 1f)
-            } else 0f
-            LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+
+            rows.forEach { row ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (row.isActiveNow && isRunning) "${row.label} (running)" else row.label,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (row.isActiveNow && isRunning) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "${row.indexedCount} / $totalPublicImages",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    val fraction = if (totalPublicImages > 0) {
+                        (row.indexedCount.toFloat() / totalPublicImages.toFloat()).coerceIn(0f, 1f)
+                    } else 0f
+                    LinearProgressIndicator(progress = { fraction }, modifier = Modifier.fillMaxWidth())
+                }
+            }
 
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Disk: ${StorageProfiler.formatBytes(diskBytes)}",
+                    text = "Models: ${StorageProfiler.formatBytes(totalDiskBytes)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -85,9 +123,9 @@ internal fun IndexingControlPanel(
                     color = if (thermal.tempC >= ThermalMonitor.PAUSE_TEMP_C) MaterialTheme.colorScheme.error
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (failureCount > 0) {
+                if (totalFailures > 0) {
                     Text(
-                        text = "Skipped: $failureCount",
+                        text = "Skipped: $totalFailures",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.tertiary
                     )
@@ -115,7 +153,7 @@ internal fun IndexingControlPanel(
                 }
             }
 
-            if (indexProgress.phase == AiIndexJobPhase.RUNNING) {
+            if (isRunning) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -124,9 +162,8 @@ internal fun IndexingControlPanel(
                     Text(
                         text = String.format(
                             Locale.US,
-                            "%.1f img/s • dec %.0fms • inf %.0fms",
+                            "%.1f img/s • inf %.0fms",
                             indexProgress.imagesPerSec,
-                            indexProgress.avgDecodeMs,
                             indexProgress.avgInferMs
                         ),
                         style = MaterialTheme.typography.labelSmall,
@@ -138,10 +175,24 @@ internal fun IndexingControlPanel(
                         Text("Stop")
                     }
                 }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilledTonalButton(onClick = onIndexAllNow) {
+                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Index now")
+                    }
+                    OutlinedButton(onClick = onScheduleAllIdle) {
+                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Idle schedule")
+                    }
+                }
             }
-            if (crashStatus.disabledModelId == activeVariant.modelId) {
+
+            if (disabledRow != null) {
                 Text(
-                    text = "Safety stop triggered after ${crashStatus.consecutiveCrashes} consecutive crashes/OOMs. On low-RAM devices, switch to S0 or reset to retry.",
+                    text = "Safety stop triggered for ${disabledRow.label} after ${crashStatus.consecutiveCrashes} consecutive crashes/OOMs. Switch to a lighter variant or reset to retry.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error
                 )

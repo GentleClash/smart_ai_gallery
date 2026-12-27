@@ -20,6 +20,8 @@ object ThermalMonitor {
     const val START_OR_RESUME_TEMP_C = 38.0f
     const val PAUSE_TEMP_C = 41.0f
     const val MIN_BACKGROUND_BATTERY_PCT = 60
+    const val MICRO_BATCH_MAX_IMAGES = 20
+    const val MIN_MICRO_BATCH_BATTERY_PCT = 30
 
     fun readSnapshot(context: Context): ThermalBatterySnapshot {
         val intent = context.applicationContext.registerReceiver(
@@ -42,6 +44,11 @@ object ThermalMonitor {
     fun canStartBackground(snapshot: ThermalBatterySnapshot): Boolean {
         return snapshot.isCharging &&
             snapshot.batteryPercent > MIN_BACKGROUND_BATTERY_PCT &&
+            snapshot.tempC < START_OR_RESUME_TEMP_C
+    }
+
+    fun canStartMicroBatch(snapshot: ThermalBatterySnapshot): Boolean {
+        return snapshot.batteryPercent >= MIN_MICRO_BATCH_BATTERY_PCT &&
             snapshot.tempC < START_OR_RESUME_TEMP_C
     }
 

@@ -350,6 +350,19 @@ object AiPluginRegistry {
     fun findClipVariant(modelId: String?): PluginVariant? =
         findVariant(modelId)?.takeIf { it.config is ClipModelConfig }
 
+    fun findOcrVariant(modelId: String?): PluginVariant? =
+        findVariant(modelId)?.takeIf { it.config is OcrModelConfig }
+
+    fun getInstalledVariants(pluginManager: ModelPluginManager): List<PluginVariant> =
+        ALL_PLUGINS.mapNotNull { pluginManager.getInstalledVariantForPlugin(it.pluginId) }
+
+    /**
+     * Runtime replacement for static `FULL_INDEXED`: returns the bitwise OR of index flags for
+     * all plugin variants currently installed on this device.
+     */
+    fun computeActiveIndexedMask(pluginManager: ModelPluginManager): Int =
+        getInstalledVariants(pluginManager).fold(0) { acc, variant -> acc or variant.indexBitmaskFlag }
+
     /**
      * Suggests S0 vs S2 based on total device RAM and CPU core count.
      */

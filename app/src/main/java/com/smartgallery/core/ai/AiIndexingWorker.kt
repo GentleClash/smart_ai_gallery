@@ -1,6 +1,5 @@
 package com.smartgallery.core.ai
 
-import android.app.ActivityManager
 import android.content.Context
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -12,21 +11,19 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.smartgallery.BuildConfig
-import com.smartgallery.SmartGalleryApplication
 import com.smartgallery.core.settings.AppPreferences
 import com.smartgallery.data.local.SmartGalleryDatabase
+import com.smartgallery.data.local.dao.GalleryDao
 import com.smartgallery.data.local.dao.MediaForIndexingRow
 import com.smartgallery.data.local.entity.MediaEmbeddingEntity
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
+import com.smartgallery.data.local.entity.MediaOcrEntity
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 enum class AiIndexJobPhase {
@@ -41,6 +38,7 @@ enum class AiIndexJobPhase {
 data class AiIndexingProgressState(
     val phase: AiIndexJobPhase = AiIndexJobPhase.IDLE,
     val modelId: String? = null,
+    val activeModelLabel: String? = null,
     val processedInRun: Int = 0,
     val totalIndexedForModel: Int = 0,
     val totalPublicImages: Int = 0,
@@ -54,7 +52,9 @@ data class AiIndexingProgressState(
     val lastBackendUsed: String? = null,
     val lastOptProfileUsed: String? = null,
     val message: String? = null,
-    val isManualRun: Boolean = false
+    val isManualRun: Boolean = false,
+    val isMicroBatch: Boolean = false,
+    val modelProgressMap: Map<String, Int> = emptyMap()
 )
 
 object AiIndexingStateHolder {
@@ -71,16 +71,11 @@ object AiIndexingStateHolder {
 }
 
 /**
- * WorkManager batch indexer for MobileCLIP2 embeddings.
+ * WorkManager batch indexer executing installed AI plugins (MobileCLIP2, PP-OCRv6 Small)
+ * strictly sequentially (**model-outer, images-inner**) via [BatchIndexingPipeline].
  *
- * Key optimizations:
- * - Opens a SINGLE reusable `OrtSession` per job and closes it unconditionally in `finally`.
- * - Overlaps decode/preprocess (N+1) with inference (N) via a bounded `Channel(capacity = 2)`
- *   so Bitmaps never pile up in RAM.
- * - Commits embeddings to Room in a single transaction every 32 images.
- * - Thermal hysteresis: starts background only when charging, battery > 60%, temp < 38°C;
- *   pauses at >= 41°C and resumes below < 38°C.
- * - Persistent OOM/crash circuit breaker skips offending images and halts after 2 consecutive failures.
+ * Guarantees CLIP and OCR native sessions never overlap in RAM, respects the 38°C/41°C thermal
+ * hysteresis and battery gates, and persists progress every 32 items with a 2-strike crash guard.
  */
 class AiIndexingWorker(
     appContext: Context,
@@ -89,436 +84,674 @@ class AiIndexingWorker(
 
     override suspend fun doWork(): Result {
         val isManual = inputData.getBoolean(KEY_MANUAL_RUN, false)
+        val isMicroBatch = inputData.getBoolean(KEY_MICRO_BATCH, false)
         val maxImages = inputData.getInt(KEY_MAX_IMAGES, Int.MAX_VALUE)
-        val requestedModelId = inputData.getString(KEY_MODEL_ID)
+        val requestedModelId = inputData.getString(KEY_MODEL_ID)?.takeIf { it.isNotBlank() }
         val targetFolderName = inputData.getString(KEY_FOLDER_NAME)?.takeIf { it.isNotBlank() }
 
-        val app = applicationContext as? SmartGalleryApplication
-        val prefs = AppPreferences(applicationContext)
-        val settings = prefs.settings.first()
-        val modelId = requestedModelId ?: settings.activeAiModelId ?: return Result.success()
-        val variant = AiPluginRegistry.findClipVariant(modelId) ?: return Result.success()
-        val clip = variant.requireClipConfig()
-
-        val pluginManager = ModelPluginManager(applicationContext)
-        if (!pluginManager.isVariantInstalledQuick(variant)) {
-            return Result.success()
+        // Prevent two WorkManager jobs from ever loading ONNX sessions concurrently
+        if (!runMutex.tryLock()) {
+            return if (isManual || isMicroBatch) Result.success() else Result.retry()
         }
 
-        val dao = SmartGalleryDatabase.getInstance(applicationContext).galleryDao()
-        val crashGuard = InferenceCrashGuard(applicationContext)
-        val recoveredCrashMsg = crashGuard.recoverFromPreviousCrash(dao, variant.modelId)
-        if (crashGuard.isModelDisabled(variant.modelId)) {
-            AiIndexingStateHolder.set(
-                AiIndexingProgressState(
-                    phase = AiIndexJobPhase.STOPPED_OOM_OR_ERROR,
-                    modelId = variant.modelId,
-                    totalIndexedForModel = dao.getEmbeddedCountForModel(variant.modelId),
-                    totalPublicImages = dao.getPublicImageCount(),
-                    skippedCount = dao.getFailureCountForModel(variant.modelId),
-                    message = recoveredCrashMsg
-                        ?: "Stopped after repeated memory/crash events. Try S0 or check available RAM.",
-                    isManualRun = isManual
-                )
+        try {
+            val prefs = AppPreferences(applicationContext)
+            val settings = prefs.settings.first()
+            val pluginManager = ModelPluginManager(applicationContext)
+            val variantsToRun = resolveVariantsToRun(pluginManager, requestedModelId, settings.activeAiModelId)
+            if (variantsToRun.isEmpty()) return Result.success()
+
+            val dao = SmartGalleryDatabase.getInstance(applicationContext).galleryDao()
+            val crashGuard = InferenceCrashGuard(applicationContext)
+            val ignoredFolders = settings.ignoredFolders.toList()
+            val totalPublic = if (ignoredFolders.isEmpty()) {
+                dao.getPublicImageCount()
+            } else {
+                dao.getPublicImageCountExcluding(ignoredFolders)
+            }
+
+            // Compute initial per-model indexed counts for the lifted progress card
+            val progressMap = LinkedHashMap<String, Int>(variantsToRun.size)
+            for (v in variantsToRun) {
+                progressMap[v.modelId] = countIndexedForVariant(dao, v, ignoredFolders)
+            }
+
+            // Recover any mid-inference process kill recorded during the prior run
+            var recoveredMsg: String? = null
+            for (v in variantsToRun) {
+                val msg = crashGuard.recoverFromPreviousCrash(dao, v.modelId)
+                if (msg != null) recoveredMsg = msg
+            }
+
+            val initialThermal = ThermalMonitor.readSnapshot(applicationContext)
+            val initialGateFailure = evaluateInitialGate(
+                snapshot = initialThermal,
+                isManual = isManual,
+                isMicroBatch = isMicroBatch
             )
-            return Result.failure()
-        }
-
-        val initialThermal = ThermalMonitor.readSnapshot(applicationContext)
-        if (isManual) {
-            if (ThermalMonitor.isTooHotForManualStart(initialThermal)) {
-                AiIndexingStateHolder.set(
-                    AiIndexingProgressState(
-                        phase = AiIndexJobPhase.PAUSED_TOO_HOT,
-                        modelId = variant.modelId,
-                        totalIndexedForModel = dao.getEmbeddedCountForModel(variant.modelId),
-                        totalPublicImages = dao.getPublicImageCount(),
-                        skippedCount = dao.getFailureCountForModel(variant.modelId),
-                        batteryTempC = initialThermal.tempC,
-                        message = "Phone is too hot (${formatTemp(initialThermal.tempC)}). Wait until it cools below 38°C.",
-                        isManualRun = true
+            if (initialGateFailure != null) {
+                val firstVariant = variantsToRun.first()
+                val (phase, msg, shouldRetry) = initialGateFailure
+                if (isManual) {
+                    AiIndexingStateHolder.set(
+                        AiIndexingProgressState(
+                            phase = phase,
+                            modelId = firstVariant.modelId,
+                            activeModelLabel = firstVariant.variantLabel,
+                            totalIndexedForModel = progressMap[firstVariant.modelId] ?: 0,
+                            totalPublicImages = totalPublic,
+                            skippedCount = dao.getFailureCountForModel(firstVariant.modelId),
+                            batteryTempC = initialThermal.tempC,
+                            message = msg,
+                            isManualRun = true,
+                            isMicroBatch = false,
+                            modelProgressMap = progressMap.toMap()
+                        )
                     )
+                } else {
+                    AiIndexingStateHolder.update {
+                        it.copy(
+                            phase = phase,
+                            modelId = firstVariant.modelId,
+                            activeModelLabel = firstVariant.variantLabel,
+                            totalPublicImages = totalPublic,
+                            batteryTempC = initialThermal.tempC,
+                            message = msg,
+                            isManualRun = false,
+                            isMicroBatch = isMicroBatch,
+                            modelProgressMap = progressMap.toMap()
+                        )
+                    }
+                }
+                return if (shouldRetry) Result.retry() else Result.success()
+            }
+
+            val runtime = MobileClipRuntime(pluginManager)
+            var totalProcessedAllModels = 0
+            var lastOutcome: BatchModelOutcome? = null
+
+            val canContinueFn: (ThermalBatterySnapshot) -> Boolean = when {
+                isManual -> { _ -> true }
+                isMicroBatch -> { snap -> snap.batteryPercent >= ThermalMonitor.MIN_MICRO_BATCH_BATTERY_PCT }
+                else -> { snap -> snap.isCharging && snap.batteryPercent > ThermalMonitor.MIN_BACKGROUND_BATTERY_PCT }
+            }
+            val pauseMsg = when {
+                isMicroBatch -> "Paused quietly (battery below 30%)."
+                else -> "Paused quietly (charger or battery condition changed)."
+            }
+
+            val runnableVariants = ArrayList<PluginVariant>(variantsToRun.size)
+            for (v in variantsToRun) {
+                if (crashGuard.isModelDisabled(v.modelId)) {
+                    if (variantsToRun.size == 1) {
+                        AiIndexingStateHolder.set(
+                            AiIndexingProgressState(
+                                phase = AiIndexJobPhase.STOPPED_OOM_OR_ERROR,
+                                modelId = v.modelId,
+                                activeModelLabel = v.variantLabel,
+                                totalIndexedForModel = progressMap[v.modelId] ?: 0,
+                                totalPublicImages = totalPublic,
+                                skippedCount = dao.getFailureCountForModel(v.modelId),
+                                message = recoveredMsg
+                                    ?: "Stopped after repeated memory/crash events. Try a lighter variant or reset safety stop.",
+                                isManualRun = isManual,
+                                isMicroBatch = isMicroBatch,
+                                modelProgressMap = progressMap.toMap()
+                            )
+                        )
+                        return Result.failure()
+                    }
+                    continue
+                }
+                runnableVariants.add(v)
+            }
+            if (runnableVariants.isEmpty()) {
+                return Result.failure()
+            }
+
+            for (variant in runnableVariants) {
+                if (isStopped) break
+                val startNs = System.nanoTime()
+                val initialIndexed = progressMap[variant.modelId] ?: 0
+                val initialSkipped = dao.getFailureCountForModel(variant.modelId)
+
+                val outcome = when (variant.config) {
+                    is ClipModelConfig -> runClipVariant(
+                        variant = variant,
+                        clip = variant.config,
+                        runtime = runtime,
+                        dao = dao,
+                        crashGuard = crashGuard,
+                        settingsVisionBackend = settings.aiVisionBackend,
+                        settingsVisionOpt = settings.aiVisionOptProfile,
+                        targetFolderName = targetFolderName,
+                        ignoredFoldersSet = settings.ignoredFolders,
+                        ignoredFoldersList = ignoredFolders,
+                        totalPublicImages = totalPublic,
+                        initialIndexed = initialIndexed,
+                        initialSkipped = initialSkipped,
+                        isManual = isManual,
+                        isMicroBatch = isMicroBatch,
+                        maxImages = maxImages,
+                        startNs = startNs,
+                        canContinueCondition = canContinueFn,
+                        pauseConditionMessage = pauseMsg,
+                        baseProgressMap = progressMap.toMap()
+                    )
+
+                    is OcrModelConfig -> runOcrVariant(
+                        variant = variant,
+                        ocr = variant.config,
+                        pluginManager = pluginManager,
+                        dao = dao,
+                        crashGuard = crashGuard,
+                        targetFolderName = targetFolderName,
+                        ignoredFoldersSet = settings.ignoredFolders,
+                        ignoredFoldersList = ignoredFolders,
+                        totalPublicImages = totalPublic,
+                        initialIndexed = initialIndexed,
+                        initialSkipped = initialSkipped,
+                        isManual = isManual,
+                        isMicroBatch = isMicroBatch,
+                        maxImages = maxImages,
+                        startNs = startNs,
+                        canContinueCondition = canContinueFn,
+                        pauseConditionMessage = pauseMsg,
+                        baseProgressMap = progressMap.toMap()
+                    )
+                }
+
+                lastOutcome = outcome
+                progressMap[variant.modelId] = outcome.totalIndexedForModel
+                totalProcessedAllModels += outcome.processedInRun
+
+                when (outcome.status) {
+                    BatchRunStatus.PAUSED_TOO_HOT -> {
+                        AiIndexingStateHolder.update {
+                            it.copy(
+                                phase = AiIndexJobPhase.PAUSED_TOO_HOT,
+                                modelId = variant.modelId,
+                                activeModelLabel = variant.variantLabel,
+                                totalIndexedForModel = outcome.totalIndexedForModel,
+                                totalPublicImages = totalPublic,
+                                skippedCount = outcome.skippedCount,
+                                batteryTempC = outcome.batteryTempC,
+                                nativeHeapMb = outcome.nativeHeapMb,
+                                peakNativeHeapMb = maxOf(it.peakNativeHeapMb, outcome.peakNativeHeapMb),
+                                message = outcome.message,
+                                isMicroBatch = isMicroBatch,
+                                modelProgressMap = progressMap.toMap()
+                            )
+                        }
+                        return if (isManual || isMicroBatch) Result.success() else Result.retry()
+                    }
+
+                    BatchRunStatus.PAUSED_BATTERY_OR_CHARGER -> {
+                        AiIndexingStateHolder.update {
+                            it.copy(
+                                phase = AiIndexJobPhase.PAUSED_BATTERY_OR_CHARGER,
+                                modelId = variant.modelId,
+                                activeModelLabel = variant.variantLabel,
+                                totalIndexedForModel = outcome.totalIndexedForModel,
+                                totalPublicImages = totalPublic,
+                                skippedCount = outcome.skippedCount,
+                                batteryTempC = outcome.batteryTempC,
+                                message = outcome.message,
+                                isMicroBatch = isMicroBatch,
+                                modelProgressMap = progressMap.toMap()
+                            )
+                        }
+                        return if (isMicroBatch) Result.success() else Result.retry()
+                    }
+
+                    BatchRunStatus.STOPPED_OOM_OR_ERROR -> {
+                        AiIndexingStateHolder.update {
+                            it.copy(
+                                phase = AiIndexJobPhase.STOPPED_OOM_OR_ERROR,
+                                modelId = variant.modelId,
+                                activeModelLabel = variant.variantLabel,
+                                processedInRun = totalProcessedAllModels,
+                                totalIndexedForModel = outcome.totalIndexedForModel,
+                                totalPublicImages = totalPublic,
+                                skippedCount = outcome.skippedCount,
+                                message = outcome.message,
+                                isMicroBatch = isMicroBatch,
+                                modelProgressMap = progressMap.toMap()
+                            )
+                        }
+                        return Result.failure()
+                    }
+
+                    BatchRunStatus.CANCELLED -> {
+                        AiIndexingStateHolder.update {
+                            it.copy(
+                                phase = AiIndexJobPhase.IDLE,
+                                modelId = variant.modelId,
+                                activeModelLabel = variant.variantLabel,
+                                processedInRun = totalProcessedAllModels,
+                                totalIndexedForModel = outcome.totalIndexedForModel,
+                                totalPublicImages = totalPublic,
+                                skippedCount = outcome.skippedCount,
+                                message = outcome.message,
+                                isMicroBatch = isMicroBatch,
+                                modelProgressMap = progressMap.toMap()
+                            )
+                        }
+                        return Result.success()
+                    }
+
+                    BatchRunStatus.COMPLETED -> {
+                        // Proceed to next installed plugin only after previous session closed in finally
+                    }
+                }
+            }
+
+            val finalOutcome = lastOutcome
+            val finalModel = runnableVariants.last()
+            val finalSummary = if (runnableVariants.size > 1) {
+                val perModel = runnableVariants.joinToString(" • ") { v ->
+                    val shortName = if (v.config is OcrModelConfig) "OCR" else "Search"
+                    "$shortName ${progressMap[v.modelId] ?: 0}/$totalPublic"
+                }
+                if (totalProcessedAllModels > 0) {
+                    "Indexed $totalProcessedAllModels item${if (totalProcessedAllModels == 1) "" else "s"} ($perModel)"
+                } else {
+                    "Up to date ($perModel)"
+                }
+            } else {
+                finalOutcome?.message ?: "Up to date"
+            }
+
+            AiIndexingStateHolder.update {
+                it.copy(
+                    phase = if (isStopped) AiIndexJobPhase.IDLE else AiIndexJobPhase.COMPLETED,
+                    modelId = finalModel.modelId,
+                    activeModelLabel = finalModel.variantLabel,
+                    processedInRun = totalProcessedAllModels,
+                    totalIndexedForModel = finalOutcome?.totalIndexedForModel ?: (progressMap[finalModel.modelId] ?: 0),
+                    totalPublicImages = totalPublic,
+                    skippedCount = finalOutcome?.skippedCount ?: 0,
+                    imagesPerSec = finalOutcome?.imagesPerSec ?: 0f,
+                    avgDecodeMs = finalOutcome?.avgDecodeMs ?: 0f,
+                    avgInferMs = finalOutcome?.avgInferMs ?: 0f,
+                    batteryTempC = finalOutcome?.batteryTempC ?: ThermalMonitor.readSnapshot(applicationContext).tempC,
+                    nativeHeapMb = finalOutcome?.nativeHeapMb ?: nativeHeapMb(),
+                    peakNativeHeapMb = maxOf(it.peakNativeHeapMb, finalOutcome?.peakNativeHeapMb ?: nativeHeapMb()),
+                    message = if (isStopped) "Indexing stopped — progress saved." else finalSummary,
+                    isManualRun = isManual,
+                    isMicroBatch = isMicroBatch,
+                    modelProgressMap = progressMap.toMap()
                 )
-                return Result.success()
             }
-        } else {
-            if (!ThermalMonitor.canStartBackground(initialThermal)) {
-                val reason = when {
-                    !initialThermal.isCharging -> "Waiting for charger"
-                    initialThermal.batteryPercent <= ThermalMonitor.MIN_BACKGROUND_BATTERY_PCT ->
-                        "Waiting for battery above 60% (${initialThermal.batteryPercent}%)"
-                    else -> "Waiting to cool below 38°C (${formatTemp(initialThermal.tempC)})"
+
+            // If a micro-batch hit its cap with backlog remaining, ensure the strict idle job is queued
+            if (isMicroBatch && settings.aiIndexingScheduleMode != "MANUAL") {
+                val hasBacklog = runnableVariants.any { (progressMap[it.modelId] ?: 0) < totalPublic }
+                if (hasBacklog && totalProcessedAllModels > 0) {
+                    scheduleIdleIndexing(applicationContext, modelId = null)
                 }
-                AiIndexingStateHolder.update {
-                    it.copy(
-                        phase = if (initialThermal.tempC >= ThermalMonitor.START_OR_RESUME_TEMP_C) {
-                            AiIndexJobPhase.PAUSED_TOO_HOT
-                        } else {
-                            AiIndexJobPhase.PAUSED_BATTERY_OR_CHARGER
-                        },
-                        modelId = variant.modelId,
-                        batteryTempC = initialThermal.tempC,
-                        message = reason,
-                        isManualRun = false
-                    )
-                }
-                return Result.retry()
+            }
+
+            return Result.success()
+        } finally {
+            runMutex.unlock()
+        }
+    }
+
+    private fun resolveVariantsToRun(
+        pluginManager: ModelPluginManager,
+        requestedModelId: String?,
+        activeClipModelId: String?
+    ): List<PluginVariant> {
+        if (requestedModelId != null) {
+            val single = AiPluginRegistry.findVariant(requestedModelId) ?: return emptyList()
+            return if (pluginManager.isVariantInstalledQuick(single)) listOf(single) else emptyList()
+        }
+        val installed = AiPluginRegistry.getInstalledVariants(pluginManager)
+        if (installed.size <= 1) return installed
+        return installed.sortedBy { variant ->
+            when {
+                variant.config is ClipModelConfig && variant.modelId == activeClipModelId -> 0
+                variant.config is ClipModelConfig -> 1
+                else -> 2
             }
         }
+    }
 
+    private suspend fun countIndexedForVariant(
+        dao: GalleryDao,
+        variant: PluginVariant,
+        ignoredFolders: List<String>
+    ): Int = when (variant.config) {
+        is ClipModelConfig -> if (ignoredFolders.isEmpty()) {
+            dao.getEmbeddedCountForModel(variant.modelId)
+        } else {
+            dao.getEmbeddedCountForModelExcluding(variant.modelId, ignoredFolders)
+        }
+        is OcrModelConfig -> if (ignoredFolders.isEmpty()) {
+            dao.getOcrCountForModel(variant.modelId)
+        } else {
+            dao.getOcrCountForModelExcluding(variant.modelId, ignoredFolders)
+        }
+    }
+
+    private fun evaluateInitialGate(
+        snapshot: ThermalBatterySnapshot,
+        isManual: Boolean,
+        isMicroBatch: Boolean
+    ): Triple<AiIndexJobPhase, String, Boolean>? {
+        val formatTemp = BatchIndexingPipeline::formatTemp
+        return when {
+            isManual -> {
+                if (ThermalMonitor.isTooHotForManualStart(snapshot)) {
+                    Triple(
+                        AiIndexJobPhase.PAUSED_TOO_HOT,
+                        "Phone is too hot (${formatTemp(snapshot.tempC)}). Wait until it cools below 38°C.",
+                        false
+                    )
+                } else null
+            }
+            isMicroBatch -> {
+                if (!ThermalMonitor.canStartMicroBatch(snapshot)) {
+                    val phase = if (snapshot.tempC >= ThermalMonitor.START_OR_RESUME_TEMP_C) {
+                        AiIndexJobPhase.PAUSED_TOO_HOT
+                    } else {
+                        AiIndexJobPhase.PAUSED_BATTERY_OR_CHARGER
+                    }
+                    val reason = if (snapshot.batteryPercent < ThermalMonitor.MIN_MICRO_BATCH_BATTERY_PCT) {
+                        "Auto-index deferred (battery ${snapshot.batteryPercent}% < 30%)"
+                    } else {
+                        "Auto-index deferred (phone temp ${formatTemp(snapshot.tempC)})"
+                    }
+                    Triple(phase, reason, false)
+                } else null
+            }
+            else -> {
+                if (!ThermalMonitor.canStartBackground(snapshot)) {
+                    val phase = if (snapshot.tempC >= ThermalMonitor.START_OR_RESUME_TEMP_C) {
+                        AiIndexJobPhase.PAUSED_TOO_HOT
+                    } else {
+                        AiIndexJobPhase.PAUSED_BATTERY_OR_CHARGER
+                    }
+                    val reason = when {
+                        !snapshot.isCharging -> "Waiting for charger"
+                        snapshot.batteryPercent <= ThermalMonitor.MIN_BACKGROUND_BATTERY_PCT ->
+                            "Waiting for battery above 60% (${snapshot.batteryPercent}%)"
+                        else -> "Waiting to cool below 38°C (${formatTemp(snapshot.tempC)})"
+                    }
+                    Triple(phase, reason, true)
+                } else null
+            }
+        }
+    }
+
+    private suspend fun runClipVariant(
+        variant: PluginVariant,
+        clip: ClipModelConfig,
+        runtime: MobileClipRuntime,
+        dao: GalleryDao,
+        crashGuard: InferenceCrashGuard,
+        settingsVisionBackend: String,
+        settingsVisionOpt: String,
+        targetFolderName: String?,
+        ignoredFoldersSet: Set<String>,
+        ignoredFoldersList: List<String>,
+        totalPublicImages: Int,
+        initialIndexed: Int,
+        initialSkipped: Int,
+        isManual: Boolean,
+        isMicroBatch: Boolean,
+        maxImages: Int,
+        startNs: Long,
+        canContinueCondition: (ThermalBatterySnapshot) -> Boolean,
+        pauseConditionMessage: String,
+        baseProgressMap: Map<String, Int>
+    ): BatchModelOutcome {
         val preferredBackend = if (BuildConfig.IS_DEV_BUILD) {
-            OrtBackend.entries.firstOrNull { it.name == settings.aiVisionBackend }
+            OrtBackend.entries.firstOrNull { it.name == settingsVisionBackend }
                 ?: clip.fixedVisionBackend
         } else {
             clip.fixedVisionBackend
         }
         val preferredOpt = if (BuildConfig.IS_DEV_BUILD) {
-            OrtOptProfile.entries.firstOrNull { it.name == settings.aiVisionOptProfile }
+            OrtOptProfile.entries.firstOrNull { it.name == settingsVisionOpt }
                 ?: clip.fixedVisionOptProfile
         } else {
             clip.fixedVisionOptProfile
         }
 
-        // Reclaim thumbnail memory if available RAM is under 2.2 GB before loading ONNX Runtime
-        val am = applicationContext.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-        val memInfo = ActivityManager.MemoryInfo()
-        am?.getMemoryInfo(memInfo)
-        val pausedThumbs = memInfo.availMem < 2_200L * 1024L * 1024L
-        if (pausedThumbs) {
-            app?.pauseThumbnailsAndClearCache()
-        }
-
-        val ignoredFolders = settings.ignoredFolders.toList()
-        val totalPublic = if (ignoredFolders.isEmpty()) {
-            dao.getPublicImageCount()
-        } else {
-            dao.getPublicImageCountExcluding(ignoredFolders)
-        }
-        var totalEmbedded = if (ignoredFolders.isEmpty()) {
-            dao.getEmbeddedCountForModel(variant.modelId)
-        } else {
-            dao.getEmbeddedCountForModelExcluding(variant.modelId, ignoredFolders)
-        }
-        var skippedTotal = dao.getFailureCountForModel(variant.modelId)
-        val runtime = MobileClipRuntime(pluginManager)
-        var visionHandle: VisionSessionHandle? = null
-        val startNs = System.nanoTime()
-
-        try {
-            val loaded = runtime.openVisionSession(
-                variant = variant,
-                backend = preferredBackend,
-                preferredOptProfile = preferredOpt
-            )
-            visionHandle = loaded.session
-
-            AiIndexingStateHolder.set(
-                AiIndexingProgressState(
-                    phase = AiIndexJobPhase.RUNNING,
-                    modelId = variant.modelId,
-                    processedInRun = 0,
-                    totalIndexedForModel = totalEmbedded,
-                    totalPublicImages = totalPublic,
-                    skippedCount = skippedTotal,
-                    batteryTempC = initialThermal.tempC,
-                    nativeHeapMb = nativeHeapMb(),
-                    peakNativeHeapMb = nativeHeapMb(),
-                    lastBackendUsed = loaded.backend.label,
-                    lastOptProfileUsed = loaded.actualProfile.label,
-                    message = if (BuildConfig.IS_DEV_BUILD) {
-                        if (loaded.fallbackUsed) {
-                            "Loaded using low-RAM fallback (${loaded.actualProfile.label})"
-                        } else {
-                            "Indexing with ${loaded.backend.label}"
-                        }
-                    } else {
-                        if (loaded.fallbackUsed) "Indexing photos (low-memory mode)…"
-                        else "Indexing photos…"
-                    },
-                    isManualRun = isManual
-                )
-            )
-
-            var lastHash = ""
-            var processedCount = 0
-            var decodeMsSum = 0L
-            var inferMsSum = 0L
-            var peakNativeMb = nativeHeapMb()
-            val pendingBatch = ArrayList<MediaEmbeddingEntity>(DB_BATCH_SIZE)
-
-            outer@ while (!isStopped && processedCount < maxImages) {
-                val pageLimit = minOf(PAGE_SIZE, maxImages - processedCount)
-                val page = when {
-                    targetFolderName != null && targetFolderName !in settings.ignoredFolders -> {
-                        dao.getUnindexedImagesInFolderAfter(variant.modelId, targetFolderName, lastHash, pageLimit)
+        val spec = BatchModelSpec<VisionSessionHandle, PreparedVisionTensor, MediaEmbeddingEntity>(
+            variant = variant,
+            isManual = isManual,
+            isMicroBatch = isMicroBatch,
+            maxImages = maxImages,
+            startNs = startNs,
+            totalPublicImages = totalPublicImages,
+            initialIndexedCount = initialIndexed,
+            initialSkippedCount = initialSkipped,
+            canContinueCondition = canContinueCondition,
+            pauseConditionMessage = pauseConditionMessage,
+            fetchPage = { lastHash, limit ->
+                when {
+                    targetFolderName != null && targetFolderName !in ignoredFoldersSet -> {
+                        dao.getUnindexedImagesInFolderAfter(variant.modelId, targetFolderName, lastHash, limit)
                     }
                     targetFolderName != null -> emptyList()
-                    ignoredFolders.isNotEmpty() -> {
-                        dao.getUnindexedImagesAfterExcluding(variant.modelId, lastHash, pageLimit, ignoredFolders)
+                    ignoredFoldersList.isNotEmpty() -> {
+                        dao.getUnindexedImagesAfterExcluding(variant.modelId, lastHash, limit, ignoredFoldersList)
                     }
-                    else -> {
-                        dao.getUnindexedImagesAfter(variant.modelId, lastHash, pageLimit)
-                    }
+                    else -> dao.getUnindexedImagesAfter(variant.modelId, lastHash, limit)
                 }
-                if (page.isEmpty()) break
-                lastHash = page.last().fileHash
-
-                // Check thermal gate between pages / small batches
-                val snap = ThermalMonitor.readSnapshot(applicationContext)
-                if (ThermalMonitor.shouldPauseForHeat(snap, alreadyPausedForHeat = false)) {
-                    if (pendingBatch.isNotEmpty()) {
-                        dao.commitEmbeddingsBatch(pendingBatch.toList(), variant.indexBitmaskFlag)
-                        pendingBatch.clear()
-                    }
-                    AiIndexingStateHolder.update {
-                        it.copy(
-                            phase = AiIndexJobPhase.PAUSED_TOO_HOT,
-                            totalIndexedForModel = totalEmbedded,
-                            batteryTempC = snap.tempC,
-                            message = if (isManual) {
-                                "Phone is too hot (${formatTemp(snap.tempC)}). Paused safely — progress saved."
-                            } else {
-                                "Paused quietly at ${formatTemp(snap.tempC)}; will resume below 38°C."
-                            }
-                        )
-                    }
-                    return if (isManual) Result.success() else Result.retry()
+            },
+            openSession = {
+                val loaded = runtime.openVisionSession(
+                    variant = variant,
+                    backend = preferredBackend,
+                    preferredOptProfile = preferredOpt
+                )
+                val msg = if (BuildConfig.IS_DEV_BUILD) {
+                    if (loaded.fallbackUsed) "Smart Search fallback (${loaded.actualProfile.label})"
+                    else "Indexing Smart Search (${loaded.backend.label})…"
+                } else {
+                    if (loaded.fallbackUsed) "Indexing photos for Smart Search (low-memory mode)…"
+                    else "Indexing photos for Smart Search…"
                 }
-                if (!isManual && (!snap.isCharging || snap.batteryPercent <= ThermalMonitor.MIN_BACKGROUND_BATTERY_PCT)) {
-                    if (pendingBatch.isNotEmpty()) {
-                        dao.commitEmbeddingsBatch(pendingBatch.toList(), variant.indexBitmaskFlag)
-                        pendingBatch.clear()
-                    }
-                    AiIndexingStateHolder.update {
-                        it.copy(
-                            phase = AiIndexJobPhase.PAUSED_BATTERY_OR_CHARGER,
-                            totalIndexedForModel = totalEmbedded,
-                            batteryTempC = snap.tempC,
-                            message = "Paused quietly (charger or battery condition changed)."
-                        )
-                    }
-                    return Result.retry()
+                loaded.session to LoadedSessionMeta(
+                    backendLabel = loaded.backend.label,
+                    optProfileLabel = loaded.actualProfile.label,
+                    fallbackUsed = loaded.fallbackUsed,
+                    startMessage = msg
+                )
+            },
+            closeSession = { it.close() },
+            prepare = { row -> VisionPreprocessor.preprocessFile(row.filePath, row.exifOrientation) },
+            runInference = { session, row, tensor ->
+                val stats = session.embed(tensor.chwBuffer)
+                if (!stats.isValid) {
+                    throw IllegalStateException("Invalid embedding output (dim=${stats.outputDim}, bad=${stats.nanOrInfCount}, norm=${stats.normalizedL2Norm})")
                 }
+                BatchInferenceOutput(
+                    entity = MediaEmbeddingEntity(
+                        fileHash = row.fileHash,
+                        modelId = variant.modelId,
+                        dim = stats.outputDim,
+                        embeddingBlob = MobileClipRuntime.floatArrayToBlob(stats.normalized),
+                        indexedAt = System.currentTimeMillis()
+                    ),
+                    decodeMs = tensor.decodeMs,
+                    inferMs = stats.inferenceMs
+                )
+            },
+            commitBatch = { batch, bitmask -> dao.commitEmbeddingsBatch(batch, bitmask) },
+            formatSuccessMessage = { processed, indexed, total ->
+                "Indexed $processed photo${if (processed == 1) "" else "s"} ($indexed/$total total)"
+            },
+            isStopped = { isStopped },
+            onProgress = { AiIndexingStateHolder.set(it) },
+            baseProgressMap = baseProgressMap
+        )
+        return BatchIndexingPipeline.run(applicationContext, dao, crashGuard, spec)
+    }
 
-                // Overlap decode/preprocess (N+1) with inference (N) via bounded queue of size 2
-                val queue = Channel<Pair<MediaForIndexingRow, PreparedVisionTensor?>>(capacity = 2)
-                var abortForOom: String? = null
+    private suspend fun runOcrVariant(
+        variant: PluginVariant,
+        ocr: OcrModelConfig,
+        pluginManager: ModelPluginManager,
+        dao: GalleryDao,
+        crashGuard: InferenceCrashGuard,
+        targetFolderName: String?,
+        ignoredFoldersSet: Set<String>,
+        ignoredFoldersList: List<String>,
+        totalPublicImages: Int,
+        initialIndexed: Int,
+        initialSkipped: Int,
+        isManual: Boolean,
+        isMicroBatch: Boolean,
+        maxImages: Int,
+        startNs: Long,
+        canContinueCondition: (ThermalBatterySnapshot) -> Boolean,
+        pauseConditionMessage: String,
+        baseProgressMap: Map<String, Int>
+    ): BatchModelOutcome {
+        var inPriorityPhase = targetFolderName == null
+        var ocrCursor = ""
 
-                coroutineScope {
-                    val producer = launch(Dispatchers.IO) {
-                        try {
-                            for (row in page) {
-                                if (isStopped) break
-                                val tensor = try {
-                                    VisionPreprocessor.preprocessFile(row.filePath, row.exifOrientation)
-                                } catch (_: OutOfMemoryError) {
-                                    null
-                                } catch (_: Throwable) {
-                                    null
-                                }
-                                queue.send(row to tensor)
-                            }
-                        } finally {
-                            queue.close()
-                        }
-                    }
-
-                    for ((row, tensor) in queue) {
-                        if (isStopped) {
-                            producer.cancel()
-                            break
-                        }
-                        if (tensor == null) {
-                            skippedTotal++
-                            dao.upsertIndexingFailure(
-                                com.smartgallery.data.local.entity.IndexingFailureEntity(
-                                    fileHash = row.fileHash,
-                                    modelId = variant.modelId,
-                                    reason = "Failed to decode or preprocess image",
-                                    failedAt = System.currentTimeMillis(),
-                                    attempts = 1
-                                )
-                            )
-                            continue
-                        }
-
-                        crashGuard.markInFlight(variant.modelId, row.fileHash)
-                        val stats = try {
-                            visionHandle.embed(tensor.chwBuffer).also {
-                                if (!it.isValid) {
-                                    throw IllegalStateException("Invalid embedding output (dim=${it.outputDim}, bad=${it.nanOrInfCount}, norm=${it.normalizedL2Norm})")
-                                }
-                                crashGuard.clearInFlightSuccess()
-                            }
-                        } catch (oom: OutOfMemoryError) {
-                            crashGuard.clearInFlightOnly()
-                            skippedTotal++
-                            val msg = crashGuard.recordFailure(dao, variant.modelId, row.fileHash, "OutOfMemoryError during vision inference")
-                            if (crashGuard.isModelDisabled(variant.modelId)) {
-                                abortForOom = msg
-                                producer.cancel()
-                                break
-                            }
-                            continue
-                        } catch (err: Throwable) {
-                            crashGuard.clearInFlightOnly()
-                            skippedTotal++
-                            val msg = crashGuard.recordFailure(dao, variant.modelId, row.fileHash, err.message ?: err.javaClass.simpleName)
-                            if (crashGuard.isModelDisabled(variant.modelId)) {
-                                abortForOom = msg
-                                producer.cancel()
-                                break
-                            }
-                            continue
-                        }
-
-                        decodeMsSum += tensor.decodeMs
-                        inferMsSum += stats.inferenceMs
-                        processedCount++
-                        totalEmbedded++
-
-                        pendingBatch.add(
-                            MediaEmbeddingEntity(
-                                fileHash = row.fileHash,
-                                modelId = variant.modelId,
-                                dim = stats.outputDim,
-                                embeddingBlob = MobileClipRuntime.floatArrayToBlob(stats.normalized),
-                                indexedAt = System.currentTimeMillis()
-                            )
-                        )
-
-                        if (pendingBatch.size >= DB_BATCH_SIZE) {
-                            dao.commitEmbeddingsBatch(pendingBatch.toList(), variant.indexBitmaskFlag)
-                            pendingBatch.clear()
-
-                            val nowHeapMb = nativeHeapMb()
-                            if (nowHeapMb > peakNativeMb) peakNativeMb = nowHeapMb
-                            val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-                            val thermalNow = ThermalMonitor.readSnapshot(applicationContext)
-                            AiIndexingStateHolder.update {
-                                it.copy(
-                                    phase = AiIndexJobPhase.RUNNING,
-                                    processedInRun = processedCount,
-                                    totalIndexedForModel = totalEmbedded,
-                                    skippedCount = skippedTotal,
-                                    imagesPerSec = (processedCount / elapsedSec).toFloat(),
-                                    avgDecodeMs = decodeMsSum.toFloat() / processedCount,
-                                    avgInferMs = inferMsSum.toFloat() / processedCount,
-                                    batteryTempC = thermalNow.tempC,
-                                    nativeHeapMb = nowHeapMb,
-                                    peakNativeHeapMb = peakNativeMb
-                                )
-                            }
-                            if (ThermalMonitor.shouldPauseForHeat(thermalNow, alreadyPausedForHeat = false)) {
-                                producer.cancel()
-                                abortForOom = THERMAL_ABORT_TOKEN
-                                break
-                            }
-                        }
-                    }
-                    producer.join()
-                }
-
-                if (abortForOom == THERMAL_ABORT_TOKEN) {
-                    val thermalNow = ThermalMonitor.readSnapshot(applicationContext)
-                    AiIndexingStateHolder.update {
-                        it.copy(
-                            phase = AiIndexJobPhase.PAUSED_TOO_HOT,
-                            totalIndexedForModel = totalEmbedded,
-                            skippedCount = skippedTotal,
-                            batteryTempC = thermalNow.tempC,
-                            message = if (isManual) {
-                                "Phone is too hot (${formatTemp(thermalNow.tempC)}). Paused safely — progress saved."
-                            } else {
-                                "Paused quietly at ${formatTemp(thermalNow.tempC)}; will resume below 38°C."
-                            }
-                        )
-                    }
-                    return if (isManual) Result.success() else Result.retry()
-                } else if (abortForOom != null) {
-                    if (pendingBatch.isNotEmpty()) {
-                        dao.commitEmbeddingsBatch(pendingBatch.toList(), variant.indexBitmaskFlag)
-                        pendingBatch.clear()
-                    }
-                    AiIndexingStateHolder.update {
-                        it.copy(
-                            phase = AiIndexJobPhase.STOPPED_OOM_OR_ERROR,
-                            processedInRun = processedCount,
-                            totalIndexedForModel = totalEmbedded,
-                            skippedCount = skippedTotal,
-                            message = abortForOom
-                        )
-                    }
-                    return Result.failure()
-                }
-            }
-
-            if (pendingBatch.isNotEmpty()) {
-                dao.commitEmbeddingsBatch(pendingBatch.toList(), variant.indexBitmaskFlag)
-                pendingBatch.clear()
-            }
-
-            val endHeapMb = nativeHeapMb()
-            if (endHeapMb > peakNativeMb) peakNativeMb = endHeapMb
-            val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
-            val thermalEnd = ThermalMonitor.readSnapshot(applicationContext)
-
-            AiIndexingStateHolder.update {
-                it.copy(
-                    phase = if (isStopped) AiIndexJobPhase.IDLE else AiIndexJobPhase.COMPLETED,
-                    processedInRun = processedCount,
-                    totalIndexedForModel = totalEmbedded,
-                    totalPublicImages = totalPublic,
-                    skippedCount = skippedTotal,
-                    imagesPerSec = if (processedCount > 0) (processedCount / elapsedSec).toFloat() else 0f,
-                    avgDecodeMs = if (processedCount > 0) decodeMsSum.toFloat() / processedCount else 0f,
-                    avgInferMs = if (processedCount > 0) inferMsSum.toFloat() / processedCount else 0f,
-                    batteryTempC = thermalEnd.tempC,
-                    nativeHeapMb = endHeapMb,
-                    peakNativeHeapMb = peakNativeMb,
-                    message = if (isStopped) {
-                        "Indexing stopped — progress saved."
+        val spec = BatchModelSpec<OcrEngine, File, MediaOcrEntity>(
+            variant = variant,
+            isManual = isManual,
+            isMicroBatch = isMicroBatch,
+            maxImages = maxImages,
+            startNs = startNs,
+            totalPublicImages = totalPublicImages,
+            initialIndexedCount = initialIndexed,
+            initialSkippedCount = initialSkipped,
+            canContinueCondition = canContinueCondition,
+            pauseConditionMessage = pauseConditionMessage,
+            fetchPage = { _, limit ->
+                if (targetFolderName != null) {
+                    if (targetFolderName in ignoredFoldersSet) {
+                        emptyList()
                     } else {
-                        "Indexed $processedCount photo${if (processedCount == 1) "" else "s"} (${totalEmbedded}/$totalPublic total)"
+                        val rows = dao.getUnindexedOcrImagesInFolderAfter(
+                            modelId = variant.modelId,
+                            ocrBitmask = variant.indexBitmaskFlag,
+                            folderName = targetFolderName,
+                            lastHash = ocrCursor,
+                            limit = limit
+                        )
+                        if (rows.isNotEmpty()) ocrCursor = rows.last().fileHash
+                        rows
                     }
+                } else {
+                    if (inPriorityPhase) {
+                        val prio = if (ignoredFoldersList.isNotEmpty()) {
+                            dao.getUnindexedOcrPriorityImagesAfterExcluding(
+                                variant.modelId, variant.indexBitmaskFlag, ocrCursor, limit, ignoredFoldersList
+                            )
+                        } else {
+                            dao.getUnindexedOcrPriorityImagesAfter(
+                                variant.modelId, variant.indexBitmaskFlag, ocrCursor, limit
+                            )
+                        }
+                        if (prio.isNotEmpty()) {
+                            ocrCursor = prio.last().fileHash
+                            return@BatchModelSpec prio
+                        }
+                        inPriorityPhase = false
+                        ocrCursor = ""
+                    }
+                    val other = if (ignoredFoldersList.isNotEmpty()) {
+                        dao.getUnindexedOcrOtherImagesAfterExcluding(
+                            variant.modelId, variant.indexBitmaskFlag, ocrCursor, limit, ignoredFoldersList
+                        )
+                    } else {
+                        dao.getUnindexedOcrOtherImagesAfter(
+                            variant.modelId, variant.indexBitmaskFlag, ocrCursor, limit
+                        )
+                    }
+                    if (other.isNotEmpty()) ocrCursor = other.last().fileHash
+                    other
+                }
+            },
+            openSession = {
+                val engine = OcrEngine.open(
+                    detOnnxFile = pluginManager.getVariantFile(variant, ocr.detFileName),
+                    detYmlFile = pluginManager.getVariantFile(variant, ocr.detConfigFileName),
+                    clsOnnxFile = pluginManager.getVariantFile(variant, ocr.clsFileName),
+                    clsYmlFile = pluginManager.getVariantFile(variant, ocr.clsConfigFileName),
+                    recOnnxFile = pluginManager.getVariantFile(variant, ocr.recFileName),
+                    recYmlFile = pluginManager.getVariantFile(variant, ocr.recConfigFileName),
+                    preferredOptProfile = ocr.fixedOptProfile,
+                    allowFallback = true
                 )
-            }
-            return Result.success()
-        } catch (_: CancellationException) {
-            AiIndexingStateHolder.update {
-                it.copy(phase = AiIndexJobPhase.IDLE, message = "Indexing cancelled — progress saved.")
-            }
-            return Result.success()
-        } catch (t: Throwable) {
-            AiIndexingStateHolder.update {
-                it.copy(
-                    phase = AiIndexJobPhase.STOPPED_OOM_OR_ERROR,
-                    message = "Indexing failed: ${t.message ?: t.javaClass.simpleName}"
+                val msg = if (BuildConfig.IS_DEV_BUILD) {
+                    if (engine.fallbackUsed) "OCR fallback (${engine.actualProfile.label})"
+                    else "Extracting text (${engine.backend.label})…"
+                } else {
+                    if (engine.fallbackUsed) "Extracting text from photos (low-memory mode)…"
+                    else "Extracting text from photos…"
+                }
+                engine to LoadedSessionMeta(
+                    backendLabel = engine.backend.label,
+                    optProfileLabel = engine.actualProfile.label,
+                    fallbackUsed = engine.fallbackUsed,
+                    startMessage = msg
                 )
-            }
-            return Result.failure()
-        } finally {
-            runCatching { visionHandle?.close() }
-            if (pausedThumbs) {
-                app?.resumeThumbnails()
-            }
-        }
+            },
+            closeSession = { it.close() },
+            // OCR decodes & tiles internally via BitmapRegionDecoder so full bitmaps never sit in the channel
+            prepare = { row ->
+                val f = File(row.filePath)
+                if (f.exists() && f.isFile) f else null
+            },
+            runInference = { engine, row, file ->
+                val res = engine.extractTextFromFile(
+                    filePath = file.absolutePath,
+                    useAngleClassifier = true,
+                    fallbackExifOrientation = row.exifOrientation
+                ) ?: throw IllegalStateException("Could not decode image for OCR")
+                BatchInferenceOutput(
+                    entity = MediaOcrEntity(
+                        fileHash = row.fileHash,
+                        modelId = variant.modelId,
+                        fullText = res.fullText,
+                        wordCount = res.wordCount,
+                        avgConfidence = res.avgConfidence,
+                        extractedAt = System.currentTimeMillis()
+                    ),
+                    decodeMs = 0L,
+                    inferMs = res.totalMs
+                )
+            },
+            commitBatch = { batch, bitmask -> dao.commitOcrBatch(batch, bitmask) },
+            formatSuccessMessage = { processed, indexed, total ->
+                "Scanned text on $processed photo${if (processed == 1) "" else "s"} ($indexed/$total total)"
+            },
+            isStopped = { isStopped },
+            onProgress = { AiIndexingStateHolder.set(it) },
+            baseProgressMap = baseProgressMap
+        )
+        return BatchIndexingPipeline.run(applicationContext, dao, crashGuard, spec)
     }
 
     companion object {
         const val UNIQUE_IDLE_WORK = "ai_indexing_idle_charging"
         const val UNIQUE_MANUAL_WORK = "ai_indexing_manual"
+        const val UNIQUE_AUTO_DELTA_WORK = "ai_indexing_auto_delta"
         const val KEY_MANUAL_RUN = "manual_run"
+        const val KEY_MICRO_BATCH = "micro_batch"
         const val KEY_MAX_IMAGES = "max_images"
         const val KEY_MODEL_ID = "model_id"
         const val KEY_FOLDER_NAME = "folder_name"
-        private const val PAGE_SIZE = 32
-        private const val DB_BATCH_SIZE = 32
-        private const val THERMAL_ABORT_TOKEN = "__THERMAL_ABORT__"
+        const val AUTO_INDEX_DEBOUNCE_SECONDS = 10L
 
-        private fun formatTemp(c: Float): String = String.format(java.util.Locale.US, "%.1f°C", c)
+        private val runMutex = Mutex()
 
-        fun scheduleIdleIndexing(context: Context, modelId: String) {
+        /**
+         * Schedules the strict background periodic job (charging, device idle, battery > 60%, < 38°C).
+         * Passing `modelId = null` indexes all installed plugins sequentially.
+         */
+        fun scheduleIdleIndexing(context: Context, modelId: String? = null) {
             val constraints = Constraints.Builder()
                 .setRequiresCharging(true)
                 .setRequiresDeviceIdle(true)
@@ -526,7 +759,13 @@ class AiIndexingWorker(
             // Android JobScheduler forbids custom setBackoffCriteria on idle-mode jobs
             val req = PeriodicWorkRequestBuilder<AiIndexingWorker>(1, TimeUnit.HOURS)
                 .setConstraints(constraints)
-                .setInputData(workDataOf(KEY_MANUAL_RUN to false, KEY_MODEL_ID to modelId))
+                .setInputData(
+                    workDataOf(
+                        KEY_MANUAL_RUN to false,
+                        KEY_MICRO_BATCH to false,
+                        KEY_MODEL_ID to (modelId ?: "")
+                    )
+                )
                 .build()
             WorkManager.getInstance(context.applicationContext).enqueueUniquePeriodicWork(
                 UNIQUE_IDLE_WORK,
@@ -535,9 +774,13 @@ class AiIndexingWorker(
             )
         }
 
+        /**
+         * Enqueues an immediate manual indexing run. Passing `modelId = null` indexes all installed
+         * plugins sequentially (CLIP first, then OCR).
+         */
         fun enqueueManualIndexing(
             context: Context,
-            modelId: String,
+            modelId: String? = null,
             maxImages: Int = Int.MAX_VALUE,
             folderName: String? = null
         ) {
@@ -545,8 +788,9 @@ class AiIndexingWorker(
                 .setInputData(
                     workDataOf(
                         KEY_MANUAL_RUN to true,
+                        KEY_MICRO_BATCH to false,
                         KEY_MAX_IMAGES to maxImages,
-                        KEY_MODEL_ID to modelId,
+                        KEY_MODEL_ID to (modelId ?: ""),
                         KEY_FOLDER_NAME to folderName
                     )
                 )
@@ -558,14 +802,51 @@ class AiIndexingWorker(
             )
         }
 
+        /**
+         * Debounced auto-indexing triggered after `MediaStoreSyncEngine` inserts new images.
+         * - Small deltas (<= 20 new images): runs after a 10s debounce if battery >= 30% and < 38°C.
+         * - Larger backlogs (> 20 new images): defers to the strict idle + charging + >60% job.
+         */
+        fun enqueueAutoDeltaIndexing(context: Context, newImageCount: Int) {
+            if (newImageCount <= 0) return
+            val appCtx = context.applicationContext
+            val pluginManager = ModelPluginManager(appCtx)
+            if (AiPluginRegistry.getInstalledVariants(pluginManager).isEmpty()) return
+
+            if (newImageCount > ThermalMonitor.MICRO_BATCH_MAX_IMAGES) {
+                scheduleIdleIndexing(appCtx, modelId = null)
+                return
+            }
+
+            val req = OneTimeWorkRequestBuilder<AiIndexingWorker>()
+                .setInitialDelay(AUTO_INDEX_DEBOUNCE_SECONDS, TimeUnit.SECONDS)
+                .setInputData(
+                    workDataOf(
+                        KEY_MANUAL_RUN to false,
+                        KEY_MICRO_BATCH to true,
+                        KEY_MAX_IMAGES to ThermalMonitor.MICRO_BATCH_MAX_IMAGES,
+                        KEY_MODEL_ID to ""
+                    )
+                )
+                .build()
+            WorkManager.getInstance(appCtx).enqueueUniqueWork(
+                UNIQUE_AUTO_DELTA_WORK,
+                ExistingWorkPolicy.REPLACE,
+                req
+            )
+        }
+
         fun cancelAll(context: Context) {
             val wm = WorkManager.getInstance(context.applicationContext)
             wm.cancelUniqueWork(UNIQUE_MANUAL_WORK)
+            wm.cancelUniqueWork(UNIQUE_AUTO_DELTA_WORK)
             wm.cancelUniqueWork(UNIQUE_IDLE_WORK)
         }
 
         fun cancelManualOnly(context: Context) {
-            WorkManager.getInstance(context.applicationContext).cancelUniqueWork(UNIQUE_MANUAL_WORK)
+            val wm = WorkManager.getInstance(context.applicationContext)
+            wm.cancelUniqueWork(UNIQUE_MANUAL_WORK)
+            wm.cancelUniqueWork(UNIQUE_AUTO_DELTA_WORK)
         }
     }
 }
