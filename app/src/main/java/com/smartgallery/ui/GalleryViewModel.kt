@@ -259,6 +259,14 @@ class GalleryViewModel(
         }
     }
 
+    private fun updatePref(
+        transform: (GalleryUiState) -> GalleryUiState,
+        persist: suspend AppPreferences.() -> Unit
+    ) {
+        _uiState.update(transform)
+        viewModelScope.launch { appPreferences.persist() }
+    }
+
     fun setGridColumns(columns: Int, persistDefault: Boolean = false) {
         val clamped = columns.coerceIn(2, 6)
         _uiState.update { it.copy(gridColumns = clamped) }
@@ -267,25 +275,25 @@ class GalleryViewModel(
         }
     }
 
-    fun setAutoLockVaultOnMinimize(enabled: Boolean) {
-        _uiState.update { it.copy(autoLockVaultOnMinimize = enabled) }
-        viewModelScope.launch { appPreferences.setAutoLockVaultOnMinimize(enabled) }
-    }
+    fun setAutoLockVaultOnMinimize(enabled: Boolean) = updatePref(
+        transform = { it.copy(autoLockVaultOnMinimize = enabled) },
+        persist = { setAutoLockVaultOnMinimize(enabled) }
+    )
 
-    fun setThemeMode(mode: AppThemeMode) {
-        _uiState.update { it.copy(themeMode = mode) }
-        viewModelScope.launch { appPreferences.setThemeMode(mode) }
-    }
+    fun setThemeMode(mode: AppThemeMode) = updatePref(
+        transform = { it.copy(themeMode = mode) },
+        persist = { setThemeMode(mode) }
+    )
 
-    fun setTrueDarkAmoled(enabled: Boolean) {
-        _uiState.update { it.copy(trueDarkAmoled = enabled) }
-        viewModelScope.launch { appPreferences.setTrueDarkAmoled(enabled) }
-    }
+    fun setTrueDarkAmoled(enabled: Boolean) = updatePref(
+        transform = { it.copy(trueDarkAmoled = enabled) },
+        persist = { setTrueDarkAmoled(enabled) }
+    )
 
-    fun setHideBarsOnScroll(enabled: Boolean) {
-        _uiState.update { it.copy(hideBarsOnScroll = enabled) }
-        viewModelScope.launch { appPreferences.setHideBarsOnScroll(enabled) }
-    }
+    fun setHideBarsOnScroll(enabled: Boolean) = updatePref(
+        transform = { it.copy(hideBarsOnScroll = enabled) },
+        persist = { setHideBarsOnScroll(enabled) }
+    )
 
     fun updateLiquidGlassConfig(config: LiquidGlassConfig, persist: Boolean = true) {
         val normalized = config.normalized()
@@ -299,45 +307,45 @@ class GalleryViewModel(
         updateLiquidGlassConfig(LiquidGlassConfig(), persist = true)
     }
 
-    fun setActiveAiModelId(modelId: String?) {
-        _uiState.update { it.copy(activeAiModelId = modelId) }
-        viewModelScope.launch { appPreferences.setActiveAiModelId(modelId) }
-    }
+    fun setActiveAiModelId(modelId: String?) = updatePref(
+        transform = { it.copy(activeAiModelId = modelId) },
+        persist = { setActiveAiModelId(modelId) }
+    )
 
-    fun setAiIndexingScheduleMode(mode: String) {
-        _uiState.update { it.copy(aiIndexingScheduleMode = mode) }
-        viewModelScope.launch { appPreferences.setAiIndexingScheduleMode(mode) }
-    }
+    fun setAiIndexingScheduleMode(mode: String) = updatePref(
+        transform = { it.copy(aiIndexingScheduleMode = mode) },
+        persist = { setAiIndexingScheduleMode(mode) }
+    )
 
-    fun setAiVisionBackend(backend: String) {
-        _uiState.update { it.copy(aiVisionBackend = backend) }
-        viewModelScope.launch { appPreferences.setAiVisionBackend(backend) }
-    }
+    fun setAiVisionBackend(backend: String) = updatePref(
+        transform = { it.copy(aiVisionBackend = backend) },
+        persist = { setAiVisionBackend(backend) }
+    )
 
-    fun setAiTextBackend(backend: String) {
-        _uiState.update { it.copy(aiTextBackend = backend) }
-        viewModelScope.launch { appPreferences.setAiTextBackend(backend) }
-    }
+    fun setAiTextBackend(backend: String) = updatePref(
+        transform = { it.copy(aiTextBackend = backend) },
+        persist = { setAiTextBackend(backend) }
+    )
 
-    fun setAiVisionOptProfile(profile: String) {
-        _uiState.update { it.copy(aiVisionOptProfile = profile) }
-        viewModelScope.launch { appPreferences.setAiVisionOptProfile(profile) }
-    }
+    fun setAiVisionOptProfile(profile: String) = updatePref(
+        transform = { it.copy(aiVisionOptProfile = profile) },
+        persist = { setAiVisionOptProfile(profile) }
+    )
 
-    fun setAiTextOptProfile(profile: String) {
-        _uiState.update { it.copy(aiTextOptProfile = profile) }
-        viewModelScope.launch { appPreferences.setAiTextOptProfile(profile) }
-    }
+    fun setAiTextOptProfile(profile: String) = updatePref(
+        transform = { it.copy(aiTextOptProfile = profile) },
+        persist = { setAiTextOptProfile(profile) }
+    )
 
-    fun setAutoCheckUpdates(enabled: Boolean) {
-        _uiState.update { it.copy(autoCheckUpdates = enabled) }
-        viewModelScope.launch { appPreferences.setAutoCheckUpdates(enabled) }
-    }
+    fun setAutoCheckUpdates(enabled: Boolean) = updatePref(
+        transform = { it.copy(autoCheckUpdates = enabled) },
+        persist = { setAutoCheckUpdates(enabled) }
+    )
 
-    fun dismissSmartSearchPromo() {
-        _uiState.update { it.copy(smartSearchPromoDismissed = true) }
-        viewModelScope.launch { appPreferences.setSmartSearchPromoDismissed(true) }
-    }
+    fun dismissSmartSearchPromo() = updatePref(
+        transform = { it.copy(smartSearchPromoDismissed = true) },
+        persist = { setSmartSearchPromoDismissed(true) }
+    )
 
     fun ignoreSelectedAlbums() {
         val toIgnore = _uiState.value.selectedFolders
@@ -554,49 +562,98 @@ class GalleryViewModel(
         }
     }
 
+    private fun handleTrashResult(
+        result: TrashOperationResult,
+        permissionMessage: String,
+        clearUndoOnError: Boolean = false,
+        onSuccess: (affectedCount: Int) -> Unit
+    ) {
+        when (result) {
+            is TrashOperationResult.Success -> onSuccess(result.affectedCount)
+            is TrashOperationResult.PermissionRequired -> _uiState.update { state ->
+                if (clearUndoOnError) {
+                    state.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = permissionMessage,
+                        statusBannerUndo = null
+                    )
+                } else {
+                    state.copy(
+                        permissionPromptRequested = true,
+                        statusBannerMessage = permissionMessage
+                    )
+                }
+            }
+            is TrashOperationResult.Failed -> _uiState.update { state ->
+                if (clearUndoOnError) {
+                    state.copy(statusBannerMessage = result.reason, statusBannerUndo = null)
+                } else {
+                    state.copy(statusBannerMessage = result.reason)
+                }
+            }
+        }
+    }
+
+    private fun GalleryUiState.withRemovedViewerItem(
+        fileHash: String,
+        bannerMessage: String,
+        undo: BannerUndoAction? = null,
+        updateUndo: Boolean = false
+    ): GalleryUiState {
+        val remaining = activeViewerList.filterNot { it.fileHash == fileHash }
+        val nextList = if (activeViewerList.size > 1) remaining else emptyList()
+        val nextMedia = remaining.firstOrNull()?.takeIf { activeViewerList.size > 1 }
+        return if (updateUndo) {
+            copy(
+                activeViewerMedia = nextMedia,
+                activeViewerList = nextList,
+                statusBannerMessage = bannerMessage,
+                statusBannerUndo = undo
+            )
+        } else {
+            copy(
+                activeViewerMedia = nextMedia,
+                activeViewerList = nextList,
+                statusBannerMessage = bannerMessage
+            )
+        }
+    }
+
     fun trashSelectedAlbums() {
         val targets = _uiState.value.selectedFolders.toList()
         if (targets.isEmpty()) return
         viewModelScope.launch {
             val (result, hashes) = repository.trashAlbums(targets)
-            when (result) {
-                is TrashOperationResult.Success -> {
-                    val undo = if (result.affectedCount > 0 && hashes.isNotEmpty()) {
-                        BannerUndoAction {
-                            viewModelScope.launch {
-                                repository.restoreFromTrash(hashes)
-                                _uiState.update {
-                                    it.copy(
-                                        statusBannerMessage = "Restored ${hashes.size} item${if (hashes.size == 1) "" else "s"}",
-                                        statusBannerUndo = null
-                                    )
-                                }
+            handleTrashResult(
+                result = result,
+                permissionMessage = "Allow storage access to delete files.",
+                clearUndoOnError = true
+            ) { affected ->
+                val undo = if (affected > 0 && hashes.isNotEmpty()) {
+                    BannerUndoAction {
+                        viewModelScope.launch {
+                            repository.restoreFromTrash(hashes)
+                            _uiState.update {
+                                it.copy(
+                                    statusBannerMessage = "Restored ${hashes.size} item${if (hashes.size == 1) "" else "s"}",
+                                    statusBannerUndo = null
+                                )
                             }
                         }
-                    } else {
-                        null
                     }
-                    _uiState.update {
-                        it.copy(
-                            selectedFolders = emptySet(),
-                            statusBannerMessage = if (result.affectedCount > 0) {
-                                "Moved ${result.affectedCount} item${if (result.affectedCount == 1) "" else "s"} to Trash"
-                            } else {
-                                "No album items moved to Trash"
-                            },
-                            statusBannerUndo = undo
-                        )
-                    }
+                } else {
+                    null
                 }
-                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                _uiState.update {
                     it.copy(
-                        permissionPromptRequested = true,
-                        statusBannerMessage = "Allow storage access to delete files.",
-                        statusBannerUndo = null
+                        selectedFolders = emptySet(),
+                        statusBannerMessage = if (affected > 0) {
+                            "Moved $affected item${if (affected == 1) "" else "s"} to Trash"
+                        } else {
+                            "No album items moved to Trash"
+                        },
+                        statusBannerUndo = undo
                     )
-                }
-                is TrashOperationResult.Failed -> _uiState.update {
-                    it.copy(statusBannerMessage = result.reason, statusBannerUndo = null)
                 }
             }
         }
@@ -798,23 +855,17 @@ class GalleryViewModel(
         val hashes = _uiState.value.selectedHashes.toList()
         if (hashes.isEmpty()) return
         viewModelScope.launch {
-            when (val result = repository.moveMediaToVault(hashes)) {
-                is TrashOperationResult.Success -> _uiState.update {
+            handleTrashResult(
+                result = repository.moveMediaToVault(hashes),
+                permissionMessage = "Allow storage access to move files to Private Vault.",
+                clearUndoOnError = true
+            ) { affected ->
+                _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
-                        statusBannerMessage = "Moved ${result.affectedCount} to Private Vault",
+                        statusBannerMessage = "Moved $affected to Private Vault",
                         statusBannerUndo = null
                     )
-                }
-                is TrashOperationResult.PermissionRequired -> _uiState.update {
-                    it.copy(
-                        permissionPromptRequested = true,
-                        statusBannerMessage = "Allow storage access to move files to Private Vault.",
-                        statusBannerUndo = null
-                    )
-                }
-                is TrashOperationResult.Failed -> _uiState.update {
-                    it.copy(statusBannerMessage = result.reason, statusBannerUndo = null)
                 }
             }
         }
@@ -824,23 +875,17 @@ class GalleryViewModel(
         val hashes = _uiState.value.selectedHashes.toList()
         if (hashes.isEmpty()) return
         viewModelScope.launch {
-            when (val result = repository.restoreMediaFromVault(hashes)) {
-                is TrashOperationResult.Success -> _uiState.update {
+            handleTrashResult(
+                result = repository.restoreMediaFromVault(hashes),
+                permissionMessage = "Allow storage access to restore files from Vault.",
+                clearUndoOnError = true
+            ) { affected ->
+                _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
-                        statusBannerMessage = "Removed ${result.affectedCount} from Private Vault",
+                        statusBannerMessage = "Removed $affected from Private Vault",
                         statusBannerUndo = null
                     )
-                }
-                is TrashOperationResult.PermissionRequired -> _uiState.update {
-                    it.copy(
-                        permissionPromptRequested = true,
-                        statusBannerMessage = "Allow storage access to restore files from Vault.",
-                        statusBannerUndo = null
-                    )
-                }
-                is TrashOperationResult.Failed -> _uiState.update {
-                    it.copy(statusBannerMessage = result.reason, statusBannerUndo = null)
                 }
             }
         }
@@ -850,40 +895,32 @@ class GalleryViewModel(
         val hashes = _uiState.value.selectedHashes.toList()
         if (hashes.isEmpty()) return
         viewModelScope.launch {
-            when (val result = repository.moveToTrash(hashes)) {
-                is TrashOperationResult.Success -> {
-                    val undo = if (result.affectedCount > 0) {
-                        BannerUndoAction {
-                            viewModelScope.launch {
-                                repository.restoreFromTrash(hashes)
-                                _uiState.update {
-                                    it.copy(
-                                        statusBannerMessage = "Restored ${hashes.size} item${if (hashes.size == 1) "" else "s"}",
-                                        statusBannerUndo = null
-                                    )
-                                }
+            handleTrashResult(
+                result = repository.moveToTrash(hashes),
+                permissionMessage = "Allow storage access to delete files.",
+                clearUndoOnError = true
+            ) { affected ->
+                val undo = if (affected > 0) {
+                    BannerUndoAction {
+                        viewModelScope.launch {
+                            repository.restoreFromTrash(hashes)
+                            _uiState.update {
+                                it.copy(
+                                    statusBannerMessage = "Restored ${hashes.size} item${if (hashes.size == 1) "" else "s"}",
+                                    statusBannerUndo = null
+                                )
                             }
                         }
-                    } else {
-                        null
                     }
-                    _uiState.update {
-                        it.copy(
-                            selectedHashes = emptySet(),
-                            statusBannerMessage = "Moved ${result.affectedCount} to Trash",
-                            statusBannerUndo = undo
-                        )
-                    }
+                } else {
+                    null
                 }
-                is TrashOperationResult.PermissionRequired -> _uiState.update {
+                _uiState.update {
                     it.copy(
-                        permissionPromptRequested = true,
-                        statusBannerMessage = "Allow storage access to delete files.",
-                        statusBannerUndo = null
+                        selectedHashes = emptySet(),
+                        statusBannerMessage = "Moved $affected to Trash",
+                        statusBannerUndo = undo
                     )
-                }
-                is TrashOperationResult.Failed -> _uiState.update {
-                    it.copy(statusBannerMessage = result.reason, statusBannerUndo = null)
                 }
             }
         }
@@ -893,21 +930,15 @@ class GalleryViewModel(
         val hashes = _uiState.value.selectedHashes.toList()
         if (hashes.isEmpty()) return
         viewModelScope.launch {
-            when (val result = repository.restoreFromTrash(hashes)) {
-                is TrashOperationResult.Success -> _uiState.update {
+            handleTrashResult(
+                result = repository.restoreFromTrash(hashes),
+                permissionMessage = "Allow storage access to restore files."
+            ) { affected ->
+                _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
-                        statusBannerMessage = "Restored ${result.affectedCount} from Trash"
+                        statusBannerMessage = "Restored $affected from Trash"
                     )
-                }
-                is TrashOperationResult.PermissionRequired -> _uiState.update {
-                    it.copy(
-                        permissionPromptRequested = true,
-                        statusBannerMessage = "Allow storage access to restore files."
-                    )
-                }
-                is TrashOperationResult.Failed -> _uiState.update {
-                    it.copy(statusBannerMessage = result.reason)
                 }
             }
         }
@@ -917,25 +948,17 @@ class GalleryViewModel(
         val hashes = _uiState.value.selectedHashes.toList()
         if (hashes.isEmpty()) return
         viewModelScope.launch {
-            when (val result = repository.deletePermanently(hashes)) {
-                is TrashOperationResult.Success -> {
-                    _uiState.update {
-                        it.copy(
-                            selectedHashes = emptySet(),
-                            statusBannerMessage = "Deleted ${result.affectedCount} permanently"
-                        )
-                    }
-                    refreshStorageProfile()
-                }
-                is TrashOperationResult.PermissionRequired -> _uiState.update {
+            handleTrashResult(
+                result = repository.deletePermanently(hashes),
+                permissionMessage = "Allow storage access to permanently delete files."
+            ) { affected ->
+                _uiState.update {
                     it.copy(
-                        permissionPromptRequested = true,
-                        statusBannerMessage = "Allow storage access to permanently delete files."
+                        selectedHashes = emptySet(),
+                        statusBannerMessage = "Deleted $affected permanently"
                     )
                 }
-                is TrashOperationResult.Failed -> _uiState.update {
-                    it.copy(statusBannerMessage = result.reason)
-                }
+                refreshStorageProfile()
             }
         }
     }
@@ -1136,36 +1159,25 @@ class GalleryViewModel(
 
     fun moveMediaToTrash(fileHash: String) {
         viewModelScope.launch {
-            when (val result = repository.moveToTrash(listOf(fileHash))) {
-                is TrashOperationResult.Success -> {
-                    val undo = BannerUndoAction {
-                        viewModelScope.launch {
-                            repository.restoreFromTrash(listOf(fileHash))
-                            _uiState.update {
-                                it.copy(statusBannerMessage = "Restored from Trash", statusBannerUndo = null)
-                            }
+            handleTrashResult(
+                result = repository.moveToTrash(listOf(fileHash)),
+                permissionMessage = "Allow storage access to delete files."
+            ) {
+                val undo = BannerUndoAction {
+                    viewModelScope.launch {
+                        repository.restoreFromTrash(listOf(fileHash))
+                        _uiState.update {
+                            it.copy(statusBannerMessage = "Restored from Trash", statusBannerUndo = null)
                         }
                     }
-                    _uiState.update { state ->
-                        val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
-                        state.copy(
-                            activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
-                            activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                            statusBannerMessage = "Moved to Trash",
-                            statusBannerUndo = undo
-                        )
-                    }
                 }
-                is TrashOperationResult.PermissionRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            permissionPromptRequested = true,
-                            statusBannerMessage = "Allow storage access to delete files."
-                        )
-                    }
-                }
-                is TrashOperationResult.Failed -> {
-                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+                _uiState.update { state ->
+                    state.withRemovedViewerItem(
+                        fileHash = fileHash,
+                        bannerMessage = "Moved to Trash",
+                        undo = undo,
+                        updateUndo = true
+                    )
                 }
             }
         }
@@ -1173,98 +1185,56 @@ class GalleryViewModel(
 
     fun restoreFromTrash(fileHash: String) {
         viewModelScope.launch {
-            when (val result = repository.restoreFromTrash(listOf(fileHash))) {
-                is TrashOperationResult.Success -> {
-                    _uiState.update { it.copy(statusBannerMessage = "Restored from Trash") }
-                    refreshStorageProfile()
-                }
-                is TrashOperationResult.PermissionRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            permissionPromptRequested = true,
-                            statusBannerMessage = "Allow storage access to restore files."
-                        )
-                    }
-                }
-                is TrashOperationResult.Failed -> {
-                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
-                }
+            handleTrashResult(
+                result = repository.restoreFromTrash(listOf(fileHash)),
+                permissionMessage = "Allow storage access to restore files."
+            ) {
+                _uiState.update { it.copy(statusBannerMessage = "Restored from Trash") }
+                refreshStorageProfile()
             }
         }
     }
 
     fun purgeTrashPermanently(fileHashes: List<String>) {
         viewModelScope.launch {
-            when (val result = repository.deletePermanently(fileHashes)) {
-                is TrashOperationResult.Success -> {
-                    _uiState.update { it.copy(statusBannerMessage = "Deleted permanently") }
-                    refreshStorageProfile()
-                }
-                is TrashOperationResult.PermissionRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            permissionPromptRequested = true,
-                            statusBannerMessage = "Allow storage access to permanently delete files."
-                        )
-                    }
-                }
-                is TrashOperationResult.Failed -> {
-                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
-                }
+            handleTrashResult(
+                result = repository.deletePermanently(fileHashes),
+                permissionMessage = "Allow storage access to permanently delete files."
+            ) {
+                _uiState.update { it.copy(statusBannerMessage = "Deleted permanently") }
+                refreshStorageProfile()
             }
         }
     }
 
     fun emptyAllTrash(fileHashes: List<String>) {
         viewModelScope.launch {
-            when (val result = repository.emptyTrash(fileHashes)) {
-                is TrashOperationResult.Success -> {
-                    _uiState.update {
-                        it.copy(
-                            selectedHashes = emptySet(),
-                            statusBannerMessage = if (result.affectedCount > 0) "Trash emptied" else "Trash is already empty"
-                        )
-                    }
-                    refreshStorageProfile()
+            handleTrashResult(
+                result = repository.emptyTrash(fileHashes),
+                permissionMessage = "Allow storage access to empty Trash."
+            ) { affected ->
+                _uiState.update {
+                    it.copy(
+                        selectedHashes = emptySet(),
+                        statusBannerMessage = if (affected > 0) "Trash emptied" else "Trash is already empty"
+                    )
                 }
-                is TrashOperationResult.PermissionRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            permissionPromptRequested = true,
-                            statusBannerMessage = "Allow storage access to empty Trash."
-                        )
-                    }
-                }
-                is TrashOperationResult.Failed -> {
-                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
-                }
+                refreshStorageProfile()
             }
         }
     }
 
     fun moveMediaToVault(fileHash: String) {
         viewModelScope.launch {
-            when (val result = repository.moveMediaToVault(listOf(fileHash))) {
-                is TrashOperationResult.Success -> {
-                    _uiState.update { state ->
-                        val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
-                        state.copy(
-                            activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
-                            activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                            statusBannerMessage = "Moved to Private Vault"
-                        )
-                    }
-                }
-                is TrashOperationResult.PermissionRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            permissionPromptRequested = true,
-                            statusBannerMessage = "Allow storage access to move files to Private Vault."
-                        )
-                    }
-                }
-                is TrashOperationResult.Failed -> {
-                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+            handleTrashResult(
+                result = repository.moveMediaToVault(listOf(fileHash)),
+                permissionMessage = "Allow storage access to move files to Private Vault."
+            ) {
+                _uiState.update { state ->
+                    state.withRemovedViewerItem(
+                        fileHash = fileHash,
+                        bannerMessage = "Moved to Private Vault"
+                    )
                 }
             }
         }
@@ -1272,27 +1242,15 @@ class GalleryViewModel(
 
     fun restoreMediaFromVault(fileHash: String) {
         viewModelScope.launch {
-            when (val result = repository.restoreMediaFromVault(listOf(fileHash))) {
-                is TrashOperationResult.Success -> {
-                    _uiState.update { state ->
-                        val remaining = state.activeViewerList.filterNot { it.fileHash == fileHash }
-                        state.copy(
-                            activeViewerMedia = remaining.firstOrNull()?.takeIf { state.activeViewerList.size > 1 },
-                            activeViewerList = if (state.activeViewerList.size > 1) remaining else emptyList(),
-                            statusBannerMessage = "Removed from Private Vault"
-                        )
-                    }
-                }
-                is TrashOperationResult.PermissionRequired -> {
-                    _uiState.update {
-                        it.copy(
-                            permissionPromptRequested = true,
-                            statusBannerMessage = "Allow storage access to restore files from Vault."
-                        )
-                    }
-                }
-                is TrashOperationResult.Failed -> {
-                    _uiState.update { it.copy(statusBannerMessage = result.reason) }
+            handleTrashResult(
+                result = repository.restoreMediaFromVault(listOf(fileHash)),
+                permissionMessage = "Allow storage access to restore files from Vault."
+            ) {
+                _uiState.update { state ->
+                    state.withRemovedViewerItem(
+                        fileHash = fileHash,
+                        bannerMessage = "Removed from Private Vault"
+                    )
                 }
             }
         }

@@ -1,6 +1,7 @@
 package com.smartgallery.core.settings
 
 import android.content.Context
+import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -337,35 +338,21 @@ class AppPreferences(private val context: Context) {
         )
     }
 
-    suspend fun setAutoLockVaultOnMinimize(enabled: Boolean) {
+    private suspend fun <T> writePref(key: Preferences.Key<T>, value: T) {
         context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_AUTO_LOCK_VAULT] = enabled
+            prefs[key] = value
         }
     }
 
-    suspend fun setDefaultGridColumns(columns: Int) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_DEFAULT_COLUMNS] = columns.coerceIn(2, 6)
-        }
-    }
+    suspend fun setAutoLockVaultOnMinimize(enabled: Boolean) = writePref(KEY_AUTO_LOCK_VAULT, enabled)
 
-    suspend fun setThemeMode(mode: AppThemeMode) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_THEME_MODE] = mode.name
-        }
-    }
+    suspend fun setDefaultGridColumns(columns: Int) = writePref(KEY_DEFAULT_COLUMNS, columns.coerceIn(2, 6))
 
-    suspend fun setTrueDarkAmoled(enabled: Boolean) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_TRUE_DARK_AMOLED] = enabled
-        }
-    }
+    suspend fun setThemeMode(mode: AppThemeMode) = writePref(KEY_THEME_MODE, mode.name)
 
-    suspend fun setHideBarsOnScroll(enabled: Boolean) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_HIDE_BARS_ON_SCROLL] = enabled
-        }
-    }
+    suspend fun setTrueDarkAmoled(enabled: Boolean) = writePref(KEY_TRUE_DARK_AMOLED, enabled)
+
+    suspend fun setHideBarsOnScroll(enabled: Boolean) = writePref(KEY_HIDE_BARS_ON_SCROLL, enabled)
 
     suspend fun saveLiquidGlassConfig(config: LiquidGlassConfig) {
         val c = config.normalized()
@@ -393,20 +380,14 @@ class AppPreferences(private val context: Context) {
             .filter { it.isNotEmpty() }
             .distinctBy { it.lowercase() }
             .take(MAX_RECENT_SEARCHES)
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_RECENT_SEARCHES] = json.encodeToString(clean)
-        }
+        writePref(KEY_RECENT_SEARCHES, json.encodeToString(clean))
     }
 
     suspend fun isMotionPhotoBackfillV1Done(): Boolean {
         return context.appSettingsDataStore.data.first()[KEY_MOTION_PHOTO_BACKFILL_V1] ?: false
     }
 
-    suspend fun setMotionPhotoBackfillV1Done() {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_MOTION_PHOTO_BACKFILL_V1] = true
-        }
-    }
+    suspend fun setMotionPhotoBackfillV1Done() = writePref(KEY_MOTION_PHOTO_BACKFILL_V1, true)
 
     suspend fun setActiveAiModelId(modelId: String?) {
         context.appSettingsDataStore.edit { prefs ->
@@ -415,55 +396,26 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setAiIndexingScheduleMode(mode: String) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_AI_INDEX_SCHEDULE_MODE] = mode
-        }
-    }
+    suspend fun setAiIndexingScheduleMode(mode: String) = writePref(KEY_AI_INDEX_SCHEDULE_MODE, mode)
 
-    suspend fun setAiVisionBackend(backend: String) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_AI_VISION_BACKEND] = backend
-        }
-    }
+    suspend fun setAiVisionBackend(backend: String) = writePref(KEY_AI_VISION_BACKEND, backend)
 
-    suspend fun setAiTextBackend(backend: String) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_AI_TEXT_BACKEND] = backend
-        }
-    }
+    suspend fun setAiTextBackend(backend: String) = writePref(KEY_AI_TEXT_BACKEND, backend)
 
-    suspend fun setAiVisionOptProfile(profile: String) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_AI_VISION_OPT_PROFILE] = profile
-        }
-    }
+    suspend fun setAiVisionOptProfile(profile: String) = writePref(KEY_AI_VISION_OPT_PROFILE, profile)
 
-    suspend fun setAiTextOptProfile(profile: String) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_AI_TEXT_OPT_PROFILE] = profile
-        }
-    }
+    suspend fun setAiTextOptProfile(profile: String) = writePref(KEY_AI_TEXT_OPT_PROFILE, profile)
 
     suspend fun setIgnoredFolders(folders: Set<String>) {
         val clean = folders
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_IGNORED_FOLDERS] = json.encodeToString(clean)
-        }
+        writePref(KEY_IGNORED_FOLDERS, json.encodeToString(clean))
     }
 
-    suspend fun setAutoCheckUpdates(enabled: Boolean) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_AUTO_CHECK_UPDATES] = enabled
-        }
-    }
+    suspend fun setAutoCheckUpdates(enabled: Boolean) = writePref(KEY_AUTO_CHECK_UPDATES, enabled)
 
-    suspend fun setSmartSearchPromoDismissed(dismissed: Boolean) {
-        context.appSettingsDataStore.edit { prefs ->
-            prefs[KEY_SMART_SEARCH_PROMO_DISMISSED] = dismissed
-        }
-    }
+    suspend fun setSmartSearchPromoDismissed(dismissed: Boolean) =
+        writePref(KEY_SMART_SEARCH_PROMO_DISMISSED, dismissed)
 }
