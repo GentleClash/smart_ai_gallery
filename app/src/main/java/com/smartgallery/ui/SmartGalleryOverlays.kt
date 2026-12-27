@@ -28,11 +28,9 @@ import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.smartgallery.BuildConfig
 import com.smartgallery.SmartGalleryApplication
 import com.smartgallery.core.ai.AiPluginRegistry
-import com.smartgallery.core.ai.DevVerificationRunner
 import com.smartgallery.core.ai.OrtBackend
 import com.smartgallery.core.ai.OrtOptProfile
 import com.smartgallery.core.settings.LiquidGlassQuality
-import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
 import com.smartgallery.ui.components.BarActionSpec
@@ -263,15 +261,8 @@ fun GallerySearchOverlayHost(
         } else {
             variant.fixedTextOptProfile
         }
-        val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
         val result = runCatching {
-            val runner = DevVerificationRunner(
-                context = context,
-                pluginManager = app.modelPluginManager,
-                runtime = app.mobileClipRuntime,
-                dao = dao
-            )
-            runner.semanticSearch(
+            app.semanticSearchEngine.search(
                 variant = variant,
                 query = q,
                 backend = backend,

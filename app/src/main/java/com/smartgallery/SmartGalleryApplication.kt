@@ -38,6 +38,13 @@ class SmartGalleryApplication : Application(), SingletonImageLoader.Factory {
         com.smartgallery.core.ai.InferenceCrashGuard(this)
     }
 
+    val semanticSearchEngine: com.smartgallery.core.ai.SemanticSearchEngine by lazy {
+        com.smartgallery.core.ai.SemanticSearchEngine(
+            runtime = mobileClipRuntime,
+            dao = com.smartgallery.data.local.SmartGalleryDatabase.getInstance(this).galleryDao()
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         TrashPurgeWorker.schedulePeriodicPurge(this)

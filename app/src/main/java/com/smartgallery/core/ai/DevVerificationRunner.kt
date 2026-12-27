@@ -5,7 +5,6 @@ import android.content.Context
 import android.os.Build
 import com.smartgallery.BuildConfig
 import com.smartgallery.data.local.dao.GalleryDao
-import com.smartgallery.data.local.entity.MediaFileEntity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -42,11 +41,6 @@ data class BackendBenchmarkResult(
     val visionWinner: ConfigBenchRow? = null,
     val textWinner: ConfigBenchRow? = null,
     val error: String? = null
-)
-
-data class SemanticSearchHit(
-    val media: MediaFileEntity,
-    val score: Float
 )
 
 data class DevVerificationReport(
@@ -475,8 +469,7 @@ class DevVerificationRunner(
     }
 
     /**
-     * Scans cached embeddings for [variant.modelId] (optionally scoped to [folderName]) using keyset
-     * pagination and returns the top-K semantic hits.
+     * Delegates to production [SemanticSearchEngine] so dev checks exercise the exact search path.
      */
     suspend fun semanticSearch(
         variant: AiModelVariant,
@@ -487,45 +480,16 @@ class DevVerificationRunner(
         minScore: Float = 0.0f,
         folderName: String? = null,
         ignoredFolders: Set<String> = emptySet()
-    ): List<SemanticSearchHit> = withContext(Dispatchers.IO) {
-        if (query.isBlank()) return@withContext emptyList()
-        if (!folderName.isNullOrBlank() && folderName in ignoredFolders) return@withContext emptyList()
-        val ignoredList = ignoredFolders.toList()
-        val textEmb = runtime.embedText(variant, query, backend, optProfile).normalized
-        val scored = ArrayList<Pair<String, Float>>()
-        var lastHash = ""
-        val pageSize = 250
-        while (true) {
-            val page = when {
-                !folderName.isNullOrBlank() -> {
-                    dao.getPublicEmbeddingsInFolderAfter(variant.modelId, folderName, lastHash, pageSize)
-                }
-                ignoredList.isNotEmpty() -> {
-                    dao.getPublicEmbeddingsAfterExcluding(variant.modelId, lastHash, pageSize, ignoredList)
-                }
-                else -> {
-                    dao.getPublicEmbeddingsAfter(variant.modelId, lastHash, pageSize)
-                }
-            }
-            if (page.isEmpty()) break
-            lastHash = page.last().fileHash
-            for (row in page) {
-                val vec = MobileClipRuntime.blobToFloatArray(row.embeddingBlob)
-                val sim = MobileClipRuntime.cosineSimilarity(textEmb, vec)
-                if (sim >= minScore) {
-                    scored.add(row.fileHash to sim)
-                }
-            }
-            if (page.size < pageSize) break
-        }
-        if (scored.isEmpty()) return@withContext emptyList()
-        scored.sortByDescending { it.second }
-        val top = scored.take(topK)
-        val mediaByHash = dao.getPublicMediaByHashes(top.map { it.first }).associateBy { it.fileHash }
-        top.mapNotNull { (hash, score) ->
-            mediaByHash[hash]?.let { SemanticSearchHit(it, score) }
-        }
-    }
+    ): List<SemanticSearchHit> = SemanticSearchEngine(runtime, dao).search(
+        variant = variant,
+        query = query,
+        backend = backend,
+        optProfile = optProfile,
+        topK = topK,
+        minScore = minScore,
+        folderName = folderName,
+        ignoredFolders = ignoredFolders
+    )
 
     private fun fmtMb(mb: Float): String = String.format(Locale.US, "%.1fMB", mb)
     private fun fmt4(v: Float): String = String.format(Locale.US, "%.4f", v)
