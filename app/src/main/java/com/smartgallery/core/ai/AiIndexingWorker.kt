@@ -188,8 +188,17 @@ class AiIndexingWorker(
             app?.pauseThumbnailsAndClearCache()
         }
 
-        val totalPublic = dao.getPublicImageCount()
-        var totalEmbedded = dao.getEmbeddedCountForModel(variant.modelId)
+        val ignoredFolders = settings.ignoredFolders.toList()
+        val totalPublic = if (ignoredFolders.isEmpty()) {
+            dao.getPublicImageCount()
+        } else {
+            dao.getPublicImageCountExcluding(ignoredFolders)
+        }
+        var totalEmbedded = if (ignoredFolders.isEmpty()) {
+            dao.getEmbeddedCountForModel(variant.modelId)
+        } else {
+            dao.getEmbeddedCountForModelExcluding(variant.modelId, ignoredFolders)
+        }
         var skippedTotal = dao.getFailureCountForModel(variant.modelId)
         val runtime = MobileClipRuntime(pluginManager)
         var visionHandle: VisionSessionHandle? = null
@@ -239,10 +248,17 @@ class AiIndexingWorker(
 
             outer@ while (!isStopped && processedCount < maxImages) {
                 val pageLimit = minOf(PAGE_SIZE, maxImages - processedCount)
-                val page = if (targetFolderName != null) {
-                    dao.getUnindexedImagesInFolderAfter(variant.modelId, targetFolderName, lastHash, pageLimit)
-                } else {
-                    dao.getUnindexedImagesAfter(variant.modelId, lastHash, pageLimit)
+                val page = when {
+                    targetFolderName != null && targetFolderName !in settings.ignoredFolders -> {
+                        dao.getUnindexedImagesInFolderAfter(variant.modelId, targetFolderName, lastHash, pageLimit)
+                    }
+                    targetFolderName != null -> emptyList()
+                    ignoredFolders.isNotEmpty() -> {
+                        dao.getUnindexedImagesAfterExcluding(variant.modelId, lastHash, pageLimit, ignoredFolders)
+                    }
+                    else -> {
+                        dao.getUnindexedImagesAfter(variant.modelId, lastHash, pageLimit)
+                    }
                 }
                 if (page.isEmpty()) break
                 lastHash = page.last().fileHash

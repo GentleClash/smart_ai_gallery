@@ -1,6 +1,8 @@
 package com.smartgallery
 
 import android.Manifest
+import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -77,6 +79,7 @@ import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Password
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.RestoreFromTrash
@@ -86,7 +89,9 @@ import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.PhotoLibrary
@@ -193,6 +198,9 @@ import com.smartgallery.core.storage.StorageBucketAction
 import com.smartgallery.core.storage.StorageProfileSummary
 import com.smartgallery.core.storage.StorageProfiler
 import com.smartgallery.core.storage.TrashManager
+import com.smartgallery.core.update.AppUpdateCheckResult
+import com.smartgallery.core.update.AppUpdateChecker
+import com.smartgallery.core.update.AppUpdateInfo
 import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
@@ -312,9 +320,134 @@ fun SmartGalleryApp(
     var showAlbumRenameDialog by remember { mutableStateOf(false) }
     var albumRenameInput by remember { mutableStateOf("") }
     var confirmAlbumTrash by remember { mutableStateOf(false) }
+    var confirmAlbumIgnore by remember { mutableStateOf(false) }
+    var showIgnoredAlbumsDialog by remember { mutableStateOf(false) }
+    var expandedAiPluginId by remember { mutableStateOf<String?>(null) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf("Version ${BuildConfig.VERSION_NAME}") }
+    var availableUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var didAutoCheckUpdates by remember { mutableStateOf(false) }
+    var hasInstalledAiModel by remember { mutableStateOf<Boolean?>(null) }
+    var isCurrentViewerIndexedForAi by remember { mutableStateOf(false) }
+    var isIndexingSingleViewerMedia by remember { mutableStateOf(false) }
     var settingsSearchActive by remember { mutableStateOf(false) }
     var settingsSearchQuery by remember { mutableStateOf("") }
     var resumeTick by remember { mutableIntStateOf(0) }
+
+    val runUpdateCheck: (Boolean) -> Unit = { manual ->
+        if (!isCheckingUpdate) {
+            isCheckingUpdate = true
+            if (manual) updateStatusText = "Checking for updates…"
+            scope.launch {
+                val res = AppUpdateChecker.checkLatestRelease(BuildConfig.VERSION_NAME)
+                isCheckingUpdate = false
+                when (res) {
+                    is AppUpdateCheckResult.UpdateAvailable -> {
+                        availableUpdateInfo = res.info
+                        updateStatusText = "Update available: ${res.info.latestTag}"
+                    }
+                    is AppUpdateCheckResult.UpToDate -> {
+                        updateStatusText = "Up to date (v${BuildConfig.VERSION_NAME})"
+                        if (manual) viewModel.showStatusMessage("You're on the latest version (v${BuildConfig.VERSION_NAME})")
+                    }
+                    is AppUpdateCheckResult.Error -> {
+                        updateStatusText = "Version ${BuildConfig.VERSION_NAME}"
+                        // Silent when auto-checking or offline; brief gentle note only on manual tap
+                        if (manual) viewModel.showStatusMessage("Couldn't check for updates right now")
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(uiState.hasLoadedPreferences, uiState.activeAiModelId, uiState.librarySection) {
+        if (!uiState.hasLoadedPreferences) return@LaunchedEffect
+        val app = context.applicationContext as? SmartGalleryApplication
+        hasInstalledAiModel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            app?.modelPluginManager?.getInstalledVariantForPlugin(
+                com.smartgallery.core.ai.AiPluginRegistry.MOBILECLIP2_PLUGIN_ID
+            ) != null
+        }
+    }
+
+    LaunchedEffect(uiState.hasLoadedPreferences, uiState.autoCheckUpdates) {
+        if (uiState.hasLoadedPreferences && uiState.autoCheckUpdates && !didAutoCheckUpdates &&
+            launchMode !is LaunchIntentMode.ExternalViewMode
+        ) {
+            didAutoCheckUpdates = true
+            delay(1500L)
+            runUpdateCheck(false)
+        }
+    }
+
+    val indexSingleMediaForSmartSearch: (MediaFileEntity) -> Unit = { target ->
+        if (!isIndexingSingleViewerMedia) {
+            val app = context.applicationContext as? SmartGalleryApplication
+            val variant = com.smartgallery.core.ai.AiPluginRegistry.findVariant(uiState.activeAiModelId)
+            if (app == null || variant == null) {
+                viewModel.showStatusMessage("Download a Smart Search model in Settings first")
+            } else {
+                isIndexingSingleViewerMedia = true
+                viewModel.showStatusMessage("Indexing photo for Smart Search…")
+                scope.launch {
+                    val outcome = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching {
+                            val prep = com.smartgallery.core.ai.VisionPreprocessor.preprocessFile(
+                                target.filePath,
+                                target.exifOrientation
+                            ) ?: error("Could not decode image")
+                            val backend = if (BuildConfig.IS_DEV_BUILD) {
+                                com.smartgallery.core.ai.OrtBackend.entries.firstOrNull { it.name == uiState.aiVisionBackend }
+                                    ?: variant.fixedVisionBackend
+                            } else {
+                                variant.fixedVisionBackend
+                            }
+                            val opt = if (BuildConfig.IS_DEV_BUILD) {
+                                com.smartgallery.core.ai.OrtOptProfile.entries.firstOrNull { it.name == uiState.aiVisionOptProfile }
+                                    ?: variant.fixedVisionOptProfile
+                            } else {
+                                variant.fixedVisionOptProfile
+                            }
+                            val stats = app.mobileClipRuntime.openVisionSession(
+                                variant = variant,
+                                backend = backend,
+                                preferredOptProfile = opt
+                            ).session.use { session ->
+                                session.embed(prep.chwBuffer)
+                            }
+                            if (!stats.isValid) {
+                                error("Model returned invalid embedding (NaN/Inf=${stats.nanOrInfCount})")
+                            }
+                            val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
+                            val blob = com.smartgallery.core.ai.MobileClipRuntime.floatArrayToBlob(stats.normalized)
+                            dao.commitEmbeddingsBatch(
+                                embeddings = listOf(
+                                    com.smartgallery.data.local.entity.MediaEmbeddingEntity(
+                                        fileHash = target.fileHash,
+                                        modelId = variant.modelId,
+                                        dim = stats.outputDim,
+                                        embeddingBlob = blob,
+                                        indexedAt = System.currentTimeMillis()
+                                    )
+                                ),
+                                bitmask = variant.indexBitmaskFlag
+                            )
+                            dao.deleteFailureForMedia(target.fileHash, variant.modelId)
+                        }
+                    }
+                    isIndexingSingleViewerMedia = false
+                    outcome.onSuccess {
+                        if (uiState.activeViewerMedia?.fileHash == target.fileHash) {
+                            isCurrentViewerIndexedForAi = true
+                        }
+                        viewModel.showStatusMessage("Indexed for Smart Search")
+                    }.onFailure { err ->
+                        viewModel.showStatusMessage("Indexing failed: ${err.message ?: err.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+    }
 
     val exportSettingsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -640,6 +773,7 @@ fun SmartGalleryApp(
         inVault -> "Private Vault"
         inTrash -> "Trash"
         inThemesScreen -> "Themes & customizations"
+        inModelsScreen && expandedAiPluginId != null -> if (BuildConfig.IS_DEV_BUILD) "Smart Search using AI (DEV)" else "Smart Search using AI"
         inModelsScreen -> if (BuildConfig.IS_DEV_BUILD) "AI models (DEV)" else "AI models"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.STORAGE -> "Storage & cache"
         uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.SETTINGS -> "Settings"
@@ -736,6 +870,7 @@ fun SmartGalleryApp(
             albumMoveFolderInput = ""
             showAlbumMoveSheet = true
         },
+        onIgnore = { confirmAlbumIgnore = true },
         onDelete = { confirmAlbumTrash = true }
     )
     val mediaSelectionActions = buildMediaSelectionActions(
@@ -777,8 +912,12 @@ fun SmartGalleryApp(
         !(inThemesScreen && showLiquidGlassStudio)
     ) {
         BackHandler {
-            val target = if (inThemesScreen || inModelsScreen) LibrarySection.SETTINGS else LibrarySection.HOME
-            viewModel.openLibrarySection(target)
+            if (inModelsScreen && expandedAiPluginId != null) {
+                expandedAiPluginId = null
+            } else {
+                val target = if (inThemesScreen || inModelsScreen) LibrarySection.SETTINGS else LibrarySection.HOME
+                viewModel.openLibrarySection(target)
+            }
         }
     }
 
@@ -919,7 +1058,13 @@ fun SmartGalleryApp(
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                                     }
                                 } else if (inThemesScreen || inModelsScreen) {
-                                    IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.SETTINGS) }) {
+                                    IconButton(onClick = {
+                                        if (inModelsScreen && expandedAiPluginId != null) {
+                                            expandedAiPluginId = null
+                                        } else {
+                                            viewModel.openLibrarySection(LibrarySection.SETTINGS)
+                                        }
+                                    }) {
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                                     }
                                 } else if (inLibrarySubScreen) {
@@ -1269,6 +1414,16 @@ fun SmartGalleryApp(
                                         onOpenTrash = { viewModel.openLibrarySection(LibrarySection.TRASH) },
                                         onOpenStorage = { viewModel.openLibrarySection(LibrarySection.STORAGE) },
                                         onOpenSettings = { viewModel.openLibrarySection(LibrarySection.SETTINGS) },
+                                        hasSmartSearchReady = hasInstalledAiModel == true && !uiState.activeAiModelId.isNullOrBlank(),
+                                        onOpenSmartSearch = {
+                                            if (hasInstalledAiModel == true && !uiState.activeAiModelId.isNullOrBlank()) {
+                                                viewModel.selectTab(GalleryTab.TIMELINE)
+                                                viewModel.setSearchActive(true)
+                                            } else {
+                                                expandedAiPluginId = com.smartgallery.core.ai.AiPluginRegistry.MOBILECLIP2_PLUGIN_ID
+                                                viewModel.openLibrarySection(LibrarySection.MODELS)
+                                            }
+                                        },
                                         onRequestPermissions = { viewModel.requestPermissionPrompt() },
                                         topContentPadding = if (glassActive) effectiveTopPad + 8.dp else 8.dp,
                                         bottomContentPadding = if (glassActive) effectiveBottomPad else 8.dp
@@ -1369,6 +1524,10 @@ fun SmartGalleryApp(
                                         defaultGridColumns = uiState.gridColumns,
                                         themesSummary = "$themeLabel • $glassSummary",
                                         aiModelsSummary = aiModelsSummary,
+                                        ignoredAlbumsCount = uiState.ignoredFolders.size,
+                                        autoCheckUpdates = uiState.autoCheckUpdates,
+                                        isCheckingUpdate = isCheckingUpdate,
+                                        updateStatusText = updateStatusText,
                                         hasAllFiles = hasAllFiles,
                                         hasManageMedia = hasManageMedia,
                                         searchActive = settingsSearchActive,
@@ -1376,6 +1535,9 @@ fun SmartGalleryApp(
                                         liquidGlassEnabled = uiState.liquidGlass.enabled,
                                         onAutoLockChanged = { viewModel.setAutoLockVaultOnMinimize(it) },
                                         onDefaultColumnsChanged = { viewModel.setGridColumns(it, persistDefault = true) },
+                                        onOpenIgnoredAlbums = { showIgnoredAlbumsDialog = true },
+                                        onAutoCheckUpdatesChanged = { viewModel.setAutoCheckUpdates(it) },
+                                        onCheckForUpdates = { runUpdateCheck(true) },
                                         onOpenThemes = {
                                             settingsSearchActive = false
                                             settingsSearchQuery = ""
@@ -1384,6 +1546,7 @@ fun SmartGalleryApp(
                                         onOpenModels = {
                                             settingsSearchActive = false
                                             settingsSearchQuery = ""
+                                            expandedAiPluginId = null
                                             viewModel.openLibrarySection(LibrarySection.MODELS)
                                         },
                                         onOpenLiquidGlassStudio = {
@@ -1431,6 +1594,9 @@ fun SmartGalleryApp(
                                         visionOptProfileName = uiState.aiVisionOptProfile,
                                         textOptProfileName = uiState.aiTextOptProfile,
                                         availableFolders = folders.map { it.folderName },
+                                        ignoredFolders = uiState.ignoredFolders,
+                                        expandedPluginId = expandedAiPluginId,
+                                        onExpandPlugin = { expandedAiPluginId = it },
                                         onSetActiveModel = { viewModel.setActiveAiModelId(it) },
                                         onSetScheduleMode = { viewModel.setAiIndexingScheduleMode(it) },
                                         onSetVisionBackend = { viewModel.setAiVisionBackend(it.name) },
@@ -1586,7 +1752,15 @@ fun SmartGalleryApp(
         var lastSearchMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
         var semanticHits by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
         var semanticStatusHint by remember { mutableStateOf<String?>(null) }
-        LaunchedEffect(inSearch, uiState.activeTab, uiState.searchQuery, uiState.activeAiModelId, uiState.aiTextBackend, uiState.aiTextOptProfile) {
+        LaunchedEffect(
+            inSearch,
+            uiState.activeTab,
+            uiState.searchQuery,
+            uiState.activeAiModelId,
+            uiState.aiTextBackend,
+            uiState.aiTextOptProfile,
+            uiState.ignoredFolders
+        ) {
             val q = uiState.searchQuery.trim()
             val variant = com.smartgallery.core.ai.AiPluginRegistry.findVariant(uiState.activeAiModelId)
             val app = context.applicationContext as? SmartGalleryApplication
@@ -1619,7 +1793,15 @@ fun SmartGalleryApp(
                     runtime = app.mobileClipRuntime,
                     dao = dao
                 )
-                runner.semanticSearch(variant, q, backend, opt, topK = 24, minScore = 0.18f)
+                runner.semanticSearch(
+                    variant = variant,
+                    query = q,
+                    backend = backend,
+                    optProfile = opt,
+                    topK = 24,
+                    minScore = 0.18f,
+                    ignoredFolders = uiState.ignoredFolders
+                )
             }
             result.onSuccess { scoredHits ->
                 semanticHits = scoredHits.map { it.media }
@@ -1769,6 +1951,20 @@ fun SmartGalleryApp(
         ) {
             val viewerMedia = activeViewerMedia ?: lastViewerMedia
             if (viewerMedia != null) {
+                LaunchedEffect(viewerMedia.fileHash, uiState.activeAiModelId, hasInstalledAiModel) {
+                    val variant = com.smartgallery.core.ai.AiPluginRegistry.findVariant(uiState.activeAiModelId)
+                    if (variant == null || hasInstalledAiModel != true ||
+                        viewerMedia.isPrivate != 0 || viewerMedia.isTrashed != 0 ||
+                        viewerMedia.mimeType.startsWith("video/", ignoreCase = true)
+                    ) {
+                        isCurrentViewerIndexedForAi = false
+                    } else {
+                        val dao = SmartGalleryDatabase.getInstance(context).galleryDao()
+                        isCurrentViewerIndexedForAi = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            dao.getEmbedding(viewerMedia.fileHash, variant.modelId) != null
+                        }
+                    }
+                }
                 val viewerList = lastViewerList.ifEmpty { listOf(viewerMedia) }
                 DeepZoomMediaViewer(
                     mediaItems = viewerList,
@@ -1789,6 +1985,10 @@ fun SmartGalleryApp(
                     onRestoreFromVault = { target -> viewModel.restoreMediaFromVault(target.fileHash) },
                     onMoveToTrash = { target -> viewModel.moveMediaToTrash(target.fileHash) },
                     onMissingMedia = { target -> viewModel.reportMissingMedia(target.fileHash) },
+                    canIndexForAi = hasInstalledAiModel == true && !uiState.activeAiModelId.isNullOrBlank(),
+                    isCurrentMediaIndexedForAi = isCurrentViewerIndexedForAi,
+                    isIndexingSingleMedia = isIndexingSingleViewerMedia,
+                    onIndexForSmartSearch = indexSingleMediaForSmartSearch,
                     liquidGlassConfig = uiState.liquidGlass
                 )
             }
@@ -2145,6 +2345,185 @@ fun SmartGalleryApp(
                 viewModel.copySelectedAlbumsToFolder(folder)
             },
             onDismiss = { showAlbumCopySheet = false }
+        )
+    }
+
+    if (confirmAlbumIgnore && uiState.selectedFolders.isNotEmpty()) {
+        val count = uiState.selectedFolders.size
+        val label = if (count == 1) "\"${uiState.selectedFolders.first()}\"" else "$count selected albums"
+        AlertDialog(
+            onDismissRequest = { confirmAlbumIgnore = false },
+            icon = { Icon(Icons.Default.VisibilityOff, contentDescription = null) },
+            title = { Text("Ignore $label?") },
+            text = {
+                Text(
+                    "Ignored albums are hidden from Photos, Albums, Search, and skipped during Smart Search indexing. " +
+                        "Your files are not deleted or modified. You can restore them anytime from Settings → Ignored albums."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmAlbumIgnore = false
+                        viewModel.ignoreSelectedAlbums()
+                    }
+                ) {
+                    Text("Ignore")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmAlbumIgnore = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showIgnoredAlbumsDialog) {
+        val sortedIgnored = remember(uiState.ignoredFolders) {
+            uiState.ignoredFolders.sortedWith(String.CASE_INSENSITIVE_ORDER)
+        }
+        AlertDialog(
+            onDismissRequest = { showIgnoredAlbumsDialog = false },
+            title = { Text("Ignored albums") },
+            text = {
+                if (sortedIgnored.isEmpty()) {
+                    Text(
+                        text = "No ignored albums. Long-press an album in the Albums tab and tap Ignore to hide it and skip it during Smart Search indexing.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                } else {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        sortedIgnored.forEach { folderName ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = folderName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                                )
+                                TextButton(onClick = { viewModel.unignoreFolder(folderName) }) {
+                                    Text("Restore")
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showIgnoredAlbumsDialog = false }) {
+                    Text("Done")
+                }
+            },
+            dismissButton = if (sortedIgnored.size > 1) {
+                {
+                    TextButton(onClick = { viewModel.clearIgnoredFolders() }) {
+                        Text("Restore all")
+                    }
+                }
+            } else {
+                null
+            }
+        )
+    }
+
+    availableUpdateInfo?.let { info ->
+        AlertDialog(
+            onDismissRequest = { availableUpdateInfo = null },
+            icon = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
+            title = { Text("Update available (${info.latestTag})") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "You have v${BuildConfig.VERSION_NAME}. ${info.releaseName} is available on GitHub.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    if (info.releaseNotes.isNotBlank()) {
+                        Text(
+                            text = info.releaseNotes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val url = info.apkDownloadUrl ?: info.releaseUrl
+                        availableUpdateInfo = null
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                        }.onFailure {
+                            viewModel.showStatusMessage("Could not open browser")
+                        }
+                    }
+                ) {
+                    Text("Download")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { availableUpdateInfo = null }) {
+                    Text("Later")
+                }
+            }
+        )
+    }
+
+    val showSmartSearchPromo = uiState.hasLoadedPreferences &&
+        !uiState.smartSearchPromoDismissed &&
+        hasInstalledAiModel == false &&
+        uiState.activeAiModelId.isNullOrBlank() &&
+        hasAllFiles &&
+        launchMode !is LaunchIntentMode.ExternalViewMode &&
+        availableUpdateInfo == null &&
+        uiState.activeViewerMedia == null &&
+        !inModelsScreen
+    if (showSmartSearchPromo) {
+        AlertDialog(
+            onDismissRequest = {},
+            icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+            title = { Text("New: Smart Search is available") },
+            text = {
+                Text(
+                    "Find photos offline by typing what's in them (like \"sunset\", \"receipt\", or \"car\"). " +
+                        "Download an optional on-device AI model in Settings whenever you're ready."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.dismissSmartSearchPromo()
+                        expandedAiPluginId = com.smartgallery.core.ai.AiPluginRegistry.MOBILECLIP2_PLUGIN_ID
+                        viewModel.openLibrarySection(LibrarySection.MODELS)
+                    }
+                ) {
+                    Text("Check it out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissSmartSearchPromo() }) {
+                    Text("Ignore")
+                }
+            }
         )
     }
 }
@@ -2538,6 +2917,8 @@ private fun LibraryHomeContent(
     onOpenTrash: () -> Unit,
     onOpenStorage: () -> Unit,
     onOpenSettings: () -> Unit,
+    hasSmartSearchReady: Boolean,
+    onOpenSmartSearch: () -> Unit,
     onRequestPermissions: () -> Unit,
     topContentPadding: androidx.compose.ui.unit.Dp = 8.dp,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 8.dp
@@ -2575,8 +2956,18 @@ private fun LibraryHomeContent(
         )
         LibraryRowCard(
             icon = Icons.Default.AutoAwesome,
-            title = "Smart search & people",
-            subtitle = "On-device grouping and search coming soon",
+            title = "Smart search",
+            subtitle = if (hasSmartSearchReady) {
+                "Search your photos offline by description"
+            } else {
+                "Optional offline AI search • Tap to set up"
+            },
+            onClick = onOpenSmartSearch
+        )
+        LibraryRowCard(
+            icon = Icons.Default.Person,
+            title = "People",
+            subtitle = "On-device face grouping • Planned for a future update",
             enabled = false,
             onClick = {}
         )
@@ -3068,6 +3459,10 @@ private fun SettingsContent(
     defaultGridColumns: Int,
     themesSummary: String,
     aiModelsSummary: String,
+    ignoredAlbumsCount: Int,
+    autoCheckUpdates: Boolean,
+    isCheckingUpdate: Boolean,
+    updateStatusText: String,
     hasAllFiles: Boolean,
     hasManageMedia: Boolean,
     searchActive: Boolean,
@@ -3075,6 +3470,9 @@ private fun SettingsContent(
     liquidGlassEnabled: Boolean,
     onAutoLockChanged: (Boolean) -> Unit,
     onDefaultColumnsChanged: (Int) -> Unit,
+    onOpenIgnoredAlbums: () -> Unit,
+    onAutoCheckUpdatesChanged: (Boolean) -> Unit,
+    onCheckForUpdates: () -> Unit,
     onOpenThemes: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenLiquidGlassStudio: () -> Unit,
@@ -3084,11 +3482,19 @@ private fun SettingsContent(
     onExportSettings: () -> Unit,
     onImportSettings: () -> Unit
 ) {
+    val ignoredSummary = if (ignoredAlbumsCount == 0) {
+        "None"
+    } else {
+        "$ignoredAlbumsCount album${if (ignoredAlbumsCount == 1) "" else "s"} hidden from gallery & AI indexing"
+    }
     if (searchActive) {
         val allEntries = remember(
             autoLockVaultOnMinimize,
             themesSummary,
             aiModelsSummary,
+            ignoredAlbumsCount,
+            autoCheckUpdates,
+            updateStatusText,
             liquidGlassEnabled,
             hasAllFiles,
             hasManageMedia,
@@ -3102,6 +3508,14 @@ private fun SettingsContent(
                     icon = Icons.Default.AutoAwesome,
                     keywords = "ai model clip mobileclip plugin download benchmark xnnpack smart search",
                     onClick = onOpenModels
+                ),
+                SearchableSettingItem(
+                    title = "Ignored albums",
+                    subtitle = ignoredSummary,
+                    section = "Security & privacy",
+                    icon = Icons.Default.VisibilityOff,
+                    keywords = "ignore hide album folder nomedia exclude smart search index",
+                    onClick = onOpenIgnoredAlbums
                 ),
                 SearchableSettingItem(
                     title = "Auto-lock Vault on minimize",
@@ -3193,7 +3607,7 @@ private fun SettingsContent(
                 ),
                 SearchableSettingItem(
                     title = "Export settings (JSON)",
-                    subtitle = "Save theme, layout, and appearance preferences",
+                    subtitle = "Save theme, layout, ignored albums, and update preferences",
                     section = "Backup",
                     icon = Icons.Default.FileUpload,
                     keywords = "export backup save json settings",
@@ -3206,6 +3620,22 @@ private fun SettingsContent(
                     icon = Icons.Default.FileDownload,
                     keywords = "import restore load json settings",
                     onClick = onImportSettings
+                ),
+                SearchableSettingItem(
+                    title = "Check for updates automatically",
+                    subtitle = if (autoCheckUpdates) "On • Checks GitHub on launch (silent offline)" else "Off",
+                    section = "Updates",
+                    icon = Icons.Default.SystemUpdate,
+                    keywords = "update auto check github release version",
+                    onClick = { onAutoCheckUpdatesChanged(!autoCheckUpdates) }
+                ),
+                SearchableSettingItem(
+                    title = "Check for updates",
+                    subtitle = updateStatusText,
+                    section = "Updates",
+                    icon = Icons.Default.SystemUpdate,
+                    keywords = "update check latest release download github version",
+                    onClick = onCheckForUpdates
                 ),
                 SearchableSettingItem(
                     title = "All files access",
@@ -3334,7 +3764,7 @@ private fun SettingsContent(
         )
 
         Text(
-            text = "Security",
+            text = "Security & privacy",
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp)
@@ -3369,6 +3799,12 @@ private fun SettingsContent(
                 )
             }
         }
+        LibraryRowCard(
+            icon = Icons.Default.VisibilityOff,
+            title = "Ignored albums",
+            subtitle = ignoredSummary,
+            onClick = onOpenIgnoredAlbums
+        )
 
         Text(
             text = "Appearance",
@@ -3427,7 +3863,7 @@ private fun SettingsContent(
         LibraryRowCard(
             icon = Icons.Default.FileUpload,
             title = "Export settings (JSON)",
-            subtitle = "Save theme, layout, and appearance preferences",
+            subtitle = "Save theme, layout, ignored albums, and update preferences",
             onClick = onExportSettings
         )
         LibraryRowCard(
@@ -3436,6 +3872,75 @@ private fun SettingsContent(
             subtitle = "Restore preferences from a saved JSON file",
             onClick = onImportSettings
         )
+
+        Text(
+            text = "Updates",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Check for updates automatically",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Checks GitHub releases on launch (ignores dev builds and stays silent offline).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = autoCheckUpdates,
+                        onCheckedChange = onAutoCheckUpdatesChanged
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.35f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "App version",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = updateStatusText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    FilledTonalButton(
+                        enabled = !isCheckingUpdate,
+                        onClick = onCheckForUpdates
+                    ) {
+                        if (isCheckingUpdate) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Text("Check for updates")
+                        }
+                    }
+                }
+            }
+        }
 
         Text(
             text = "Permissions",

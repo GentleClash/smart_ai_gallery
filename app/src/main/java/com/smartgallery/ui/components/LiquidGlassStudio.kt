@@ -623,6 +623,7 @@ private fun LiquidGlassStudioPreview(
                             onRename = {},
                             onCopy = {},
                             onMove = {},
+                            onIgnore = {},
                             onDelete = {}
                         )
                     }

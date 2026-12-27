@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.DriveFileMove
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -161,6 +162,10 @@ fun DeepZoomMediaViewer(
     onRestoreFromVault: (MediaFileEntity) -> Unit,
     onMoveToTrash: (MediaFileEntity) -> Unit,
     onMissingMedia: ((MediaFileEntity) -> Unit)? = null,
+    canIndexForAi: Boolean = false,
+    isCurrentMediaIndexedForAi: Boolean = false,
+    isIndexingSingleMedia: Boolean = false,
+    onIndexForSmartSearch: ((MediaFileEntity) -> Unit)? = null,
     liquidGlassConfig: LiquidGlassConfig = LiquidGlassConfig()
 ) {
     BackHandler(onBack = onBack)
@@ -567,6 +572,22 @@ fun DeepZoomMediaViewer(
                         if (media.isPrivate == 0) showVaultConfirm = true else onRestoreFromVault(media)
                     }
                 )
+                if (canIndexForAi && !isCurrentVideo && media.isPrivate == 0 && media.isTrashed == 0 && onIndexForSmartSearch != null) {
+                    SheetActionRow(
+                        icon = Icons.Default.AutoAwesome,
+                        label = when {
+                            isIndexingSingleMedia -> "Indexing for Smart Search…"
+                            isCurrentMediaIndexedForAi -> "Re-index for Smart Search"
+                            else -> "Index for Smart Search"
+                        },
+                        onClick = {
+                            if (!isIndexingSingleMedia) {
+                                showMoreSheet = false
+                                onIndexForSmartSearch(media)
+                            }
+                        }
+                    )
+                }
                 SheetActionRow(
                     icon = Icons.AutoMirrored.Filled.OpenInNew,
                     label = "Open with…",

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.RestoreFromTrash
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.ui.graphics.vector.ImageVector
 
@@ -127,6 +128,7 @@ fun buildAlbumSelectionActions(
     onRename: () -> Unit,
     onCopy: () -> Unit,
     onMove: () -> Unit,
+    onIgnore: () -> Unit,
     onDelete: () -> Unit
 ): List<BarActionSpec> = listOf(
     BarActionSpec(
@@ -147,6 +149,12 @@ fun buildAlbumSelectionActions(
         icon = Icons.AutoMirrored.Filled.DriveFileMove,
         label = "Move",
         onClick = onMove
+    ),
+    BarActionSpec(
+        id = "ignore",
+        icon = androidx.compose.material.icons.Icons.Default.VisibilityOff,
+        label = "Ignore",
+        onClick = onIgnore
     ),
     BarActionSpec(
         id = "delete",

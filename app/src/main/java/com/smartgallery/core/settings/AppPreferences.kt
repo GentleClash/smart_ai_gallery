@@ -81,6 +81,9 @@ data class AppSettingsState(
     val hideBarsOnScroll: Boolean = false,
     val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
     val recentSearches: List<String> = emptyList(),
+    val ignoredFolders: Set<String> = emptySet(),
+    val autoCheckUpdates: Boolean = true,
+    val smartSearchPromoDismissed: Boolean = false,
     val activeAiModelId: String? = null,
     val aiIndexingScheduleMode: String = "IDLE_CHARGING",
     val aiVisionBackend: String = "DEFAULT_CPU",
@@ -108,16 +111,19 @@ data class ExportedLiquidGlassSettings(
 )
 
 /**
- * Portable JSON backup format for app preferences (excludes private keys, Vault PIN, and search history).
+ * Portable JSON backup format for app preferences (excludes private keys, Vault PIN,
+ * search history, one-time prompts, and AI model state).
  */
 @Serializable
 data class ExportedAppSettings(
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = 2,
     val autoLockVaultOnMinimize: Boolean = true,
     val defaultGridColumns: Int = 3,
     val themeMode: String = AppThemeMode.DARK.name,
     val trueDarkAmoled: Boolean = false,
     val hideBarsOnScroll: Boolean = false,
+    val autoCheckUpdates: Boolean = true,
+    val ignoredFolders: List<String> = emptyList(),
     val liquidGlass: ExportedLiquidGlassSettings = ExportedLiquidGlassSettings()
 )
 
@@ -149,6 +155,9 @@ class AppPreferences(private val context: Context) {
         private val KEY_LG_NAV_WIDTH_PERCENT = floatPreferencesKey("lg_nav_width_percent")
         private val KEY_LG_NAV_BUTTON_SPACING = floatPreferencesKey("lg_nav_button_spacing_dp")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_search_queries")
+        private val KEY_IGNORED_FOLDERS = stringPreferencesKey("ignored_folders")
+        private val KEY_AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
+        private val KEY_SMART_SEARCH_PROMO_DISMISSED = booleanPreferencesKey("smart_search_promo_dismissed")
         private val KEY_MOTION_PHOTO_BACKFILL_V1 = booleanPreferencesKey("motion_photo_backfill_v1")
         private val KEY_ACTIVE_AI_MODEL_ID = stringPreferencesKey("active_ai_model_id")
         private val KEY_AI_INDEX_SCHEDULE_MODE = stringPreferencesKey("ai_index_schedule_mode")
@@ -183,6 +192,17 @@ class AppPreferences(private val context: Context) {
                 .distinctBy { it.lowercase() }
                 .take(MAX_RECENT_SEARCHES)
         }
+        val rawIgnored = prefs[KEY_IGNORED_FOLDERS]
+        val parsedIgnored = if (rawIgnored.isNullOrBlank()) {
+            emptySet()
+        } else {
+            runCatching { json.decodeFromString<List<String>>(rawIgnored) }
+                .getOrDefault(emptyList())
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .sortedWith(String.CASE_INSENSITIVE_ORDER)
+                .toSet()
+        }
         AppSettingsState(
             autoLockVaultOnMinimize = prefs[KEY_AUTO_LOCK_VAULT] ?: true,
             defaultGridColumns = (prefs[KEY_DEFAULT_COLUMNS] ?: 3).coerceIn(2, 6),
@@ -206,6 +226,9 @@ class AppPreferences(private val context: Context) {
                 navButtonSpacingDp = prefs[KEY_LG_NAV_BUTTON_SPACING] ?: defaults.navButtonSpacingDp
             ).normalized(),
             recentSearches = parsedRecent,
+            ignoredFolders = parsedIgnored,
+            autoCheckUpdates = prefs[KEY_AUTO_CHECK_UPDATES] ?: true,
+            smartSearchPromoDismissed = prefs[KEY_SMART_SEARCH_PROMO_DISMISSED] ?: false,
             activeAiModelId = prefs[KEY_ACTIVE_AI_MODEL_ID]?.takeIf { it.isNotBlank() },
             aiIndexingScheduleMode = prefs[KEY_AI_INDEX_SCHEDULE_MODE] ?: "IDLE_CHARGING",
             aiVisionBackend = prefs[KEY_AI_VISION_BACKEND] ?: "DEFAULT_CPU",
@@ -219,12 +242,14 @@ class AppPreferences(private val context: Context) {
         val current = settings.first()
         val lg = current.liquidGlass.normalized()
         val payload = ExportedAppSettings(
-            schemaVersion = 1,
+            schemaVersion = 2,
             autoLockVaultOnMinimize = current.autoLockVaultOnMinimize,
             defaultGridColumns = current.defaultGridColumns,
             themeMode = current.themeMode.name,
             trueDarkAmoled = current.trueDarkAmoled,
             hideBarsOnScroll = current.hideBarsOnScroll,
+            autoCheckUpdates = current.autoCheckUpdates,
+            ignoredFolders = current.ignoredFolders.sortedWith(String.CASE_INSENSITIVE_ORDER),
             liquidGlass = ExportedLiquidGlassSettings(
                 enabled = lg.enabled,
                 quality = lg.quality.name,
@@ -270,6 +295,11 @@ class AppPreferences(private val context: Context) {
             navButtonSpacingDp = parsed.liquidGlass.navButtonSpacingDp
         ).normalized()
         val cols = parsed.defaultGridColumns.coerceIn(2, 6)
+        val ignoredClean = parsed.ignoredFolders
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            .toSet()
 
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_AUTO_LOCK_VAULT] = parsed.autoLockVaultOnMinimize
@@ -277,6 +307,8 @@ class AppPreferences(private val context: Context) {
             prefs[KEY_THEME_MODE] = parsedTheme.name
             prefs[KEY_TRUE_DARK_AMOLED] = parsed.trueDarkAmoled
             prefs[KEY_HIDE_BARS_ON_SCROLL] = parsed.hideBarsOnScroll
+            prefs[KEY_AUTO_CHECK_UPDATES] = parsed.autoCheckUpdates
+            prefs[KEY_IGNORED_FOLDERS] = json.encodeToString(ignoredClean.toList())
             prefs[KEY_LIQUID_GLASS_ENABLED] = lg.enabled
             prefs[KEY_LIQUID_GLASS_QUALITY] = lg.quality.name
             prefs[KEY_LG_TINT_COLOR] = lg.tintColorHex
@@ -299,7 +331,9 @@ class AppPreferences(private val context: Context) {
             themeMode = parsedTheme,
             trueDarkAmoled = parsed.trueDarkAmoled,
             hideBarsOnScroll = parsed.hideBarsOnScroll,
-            liquidGlass = lg
+            liquidGlass = lg,
+            ignoredFolders = ignoredClean,
+            autoCheckUpdates = parsed.autoCheckUpdates
         )
     }
 
@@ -408,6 +442,28 @@ class AppPreferences(private val context: Context) {
     suspend fun setAiTextOptProfile(profile: String) {
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_AI_TEXT_OPT_PROFILE] = profile
+        }
+    }
+
+    suspend fun setIgnoredFolders(folders: Set<String>) {
+        val clean = folders
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_IGNORED_FOLDERS] = json.encodeToString(clean)
+        }
+    }
+
+    suspend fun setAutoCheckUpdates(enabled: Boolean) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_AUTO_CHECK_UPDATES] = enabled
+        }
+    }
+
+    suspend fun setSmartSearchPromoDismissed(dismissed: Boolean) {
+        context.appSettingsDataStore.edit { prefs ->
+            prefs[KEY_SMART_SEARCH_PROMO_DISMISSED] = dismissed
         }
     }
 }

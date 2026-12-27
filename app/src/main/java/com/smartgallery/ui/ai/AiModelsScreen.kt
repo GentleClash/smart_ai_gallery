@@ -24,6 +24,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -107,6 +108,9 @@ fun AiModelsScreen(
     visionOptProfileName: String,
     textOptProfileName: String,
     availableFolders: List<String> = emptyList(),
+    ignoredFolders: Set<String> = emptySet(),
+    expandedPluginId: String? = null,
+    onExpandPlugin: (String?) -> Unit = {},
     onSetActiveModel: (String?) -> Unit,
     onSetScheduleMode: (String) -> Unit,
     onSetVisionBackend: (OrtBackend) -> Unit,
@@ -158,12 +162,13 @@ fun AiModelsScreen(
     var retrievalError by remember { mutableStateOf<String?>(null) }
 
     val visionBackend = OrtBackend.entries.firstOrNull { it.name == visionBackendName } ?: OrtBackend.DEFAULT_CPU
-    val textBackend = OrtBackend.entries.firstOrNull { it.name == textBackendName } ?: OrtBackend.DEFAULT_CPU
-    val visionOpt = OrtOptProfile.entries.firstOrNull { it.name == visionOptProfileName } ?: OrtOptProfile.BASIC_OPT
+    val textBackend = OrtBackend.entries.firstOrNull { it.name == textBackendName } ?: OrtBackend.XNNPACK
+    val visionOpt = OrtOptProfile.entries.firstOrNull { it.name == visionOptProfileName } ?: OrtOptProfile.NO_OPT_NO_ARENA
     val textOpt = OrtOptProfile.entries.firstOrNull { it.name == textOptProfileName } ?: OrtOptProfile.BASIC_OPT
 
-    LaunchedEffect(refreshTick, indexProgress.phase, indexProgress.totalIndexedForModel, activeModelId) {
+    LaunchedEffect(refreshTick, indexProgress.phase, indexProgress.totalIndexedForModel, activeModelId, ignoredFolders) {
         withContext(Dispatchers.IO) {
+            val ignoredList = ignoredFolders.toList()
             val installed = pluginManager.getInstalledVariantForPlugin(AiPluginRegistry.MOBILECLIP2_PLUGIN_ID)
             installedVariant = installed
             val sizes = AiPluginRegistry.MOBILECLIP2_PLUGIN.variants.associate { v ->
@@ -171,9 +176,17 @@ fun AiModelsScreen(
             }
             variantDiskBytes = sizes
             diskBytes = installed?.let { sizes[it.modelId] } ?: 0L
-            totalPublicImages = dao.getPublicImageCount()
+            totalPublicImages = if (ignoredList.isEmpty()) {
+                dao.getPublicImageCount()
+            } else {
+                dao.getPublicImageCountExcluding(ignoredList)
+            }
             if (installed != null) {
-                embeddedCount = dao.getEmbeddedCountForModel(installed.modelId)
+                embeddedCount = if (ignoredList.isEmpty()) {
+                    dao.getEmbeddedCountForModel(installed.modelId)
+                } else {
+                    dao.getEmbeddedCountForModelExcluding(installed.modelId, ignoredList)
+                }
                 failureCount = dao.getFailureCountForModel(installed.modelId)
                 if (BuildConfig.IS_DEV_BUILD) {
                     failuresList = dao.getFailuresForModel(installed.modelId)
@@ -247,6 +260,66 @@ fun AiModelsScreen(
     }
 
     val plugin = AiPluginRegistry.MOBILECLIP2_PLUGIN
+
+    if (expandedPluginId == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Surface(
+                color = MaterialTheme.colorScheme.surface,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onExpandPlugin(plugin.pluginId) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (BuildConfig.IS_DEV_BUILD) "Smart Search using AI (DEV)" else "Smart Search using AI",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = plugin.summary,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = installedVariant?.let {
+                                "${it.variantLabel} • $embeddedCount / $totalPublicImages indexed"
+                            } ?: "Not downloaded • Tap to choose a model",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (installedVariant != null) MaterialTheme.colorScheme.primary
+                            else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier

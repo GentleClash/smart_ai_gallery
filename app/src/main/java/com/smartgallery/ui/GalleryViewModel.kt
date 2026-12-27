@@ -73,6 +73,10 @@ data class GalleryUiState(
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
     val recentSearches: List<String> = emptyList(),
+    val ignoredFolders: Set<String> = emptySet(),
+    val autoCheckUpdates: Boolean = true,
+    val smartSearchPromoDismissed: Boolean = false,
+    val hasLoadedPreferences: Boolean = false,
     val activeViewerMedia: MediaFileEntity? = null,
     val activeViewerSource: ViewerSource? = null,
     val activeViewerList: List<MediaFileEntity> = emptyList(),
@@ -110,23 +114,39 @@ class GalleryViewModel(
     private val checkedMissingHashes = HashSet<String>()
     private var pruneBatchJob: Job? = null
 
-    val timelineMedia: StateFlow<List<MediaFileEntity>> = repository.timelineMedia
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    val timelineSearchResults: StateFlow<List<MediaFileEntity>> = _uiState
-        .map { it.searchQuery }
+    private val ignoredFoldersFlow = _uiState
+        .map { it.ignoredFolders }
         .distinctUntilChanged()
-        .flatMapLatest { query ->
-            if (query.isBlank()) {
-                kotlinx.coroutines.flow.flowOf(emptyList())
-            } else {
-                repository.searchPublicMedia(query)
-            }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val folders: StateFlow<List<FolderSummary>> = repository.folders
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val timelineMedia: StateFlow<List<MediaFileEntity>> = kotlinx.coroutines.flow.combine(
+        repository.timelineMedia,
+        ignoredFoldersFlow
+    ) { items, ignored ->
+        if (ignored.isEmpty()) items else items.filter { it.folderName !in ignored }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val timelineSearchResults: StateFlow<List<MediaFileEntity>> = kotlinx.coroutines.flow.combine(
+        _uiState
+            .map { it.searchQuery }
+            .distinctUntilChanged()
+            .flatMapLatest { query ->
+                if (query.isBlank()) {
+                    kotlinx.coroutines.flow.flowOf(emptyList())
+                } else {
+                    repository.searchPublicMedia(query)
+                }
+            },
+        ignoredFoldersFlow
+    ) { items, ignored ->
+        if (ignored.isEmpty()) items else items.filter { it.folderName !in ignored }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val folders: StateFlow<List<FolderSummary>> = kotlinx.coroutines.flow.combine(
+        repository.folders,
+        ignoredFoldersFlow
+    ) { list, ignored ->
+        if (ignored.isEmpty()) list else list.filter { it.folderName !in ignored }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val activeFolderMedia: StateFlow<List<MediaFileEntity>> = _uiState
         .map { it.selectedFolder }
@@ -135,13 +155,17 @@ class GalleryViewModel(
             if (folder != null) {
                 repository.observeFolderMedia(folder)
             } else {
-                repository.timelineMedia
+                timelineMedia
             }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val favoriteMedia: StateFlow<List<MediaFileEntity>> = repository.favoriteMedia
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val favoriteMedia: StateFlow<List<MediaFileEntity>> = kotlinx.coroutines.flow.combine(
+        repository.favoriteMedia,
+        ignoredFoldersFlow
+    ) { items, ignored ->
+        if (ignored.isEmpty()) items else items.filter { it.folderName !in ignored }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val vaultMedia: StateFlow<List<MediaFileEntity>> = repository.vaultMedia
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -176,6 +200,11 @@ class GalleryViewModel(
                         hideBarsOnScroll = prefs.hideBarsOnScroll,
                         liquidGlass = prefs.liquidGlass,
                         recentSearches = prefs.recentSearches,
+                        ignoredFolders = prefs.ignoredFolders,
+                        autoCheckUpdates = prefs.autoCheckUpdates,
+                        smartSearchPromoDismissed = prefs.smartSearchPromoDismissed,
+                        hasLoadedPreferences = true,
+                        selectedFolder = it.selectedFolder?.takeIf { f -> f !in prefs.ignoredFolders },
                         activeAiModelId = prefs.activeAiModelId,
                         aiIndexingScheduleMode = prefs.aiIndexingScheduleMode,
                         aiVisionBackend = prefs.aiVisionBackend,
@@ -300,6 +329,71 @@ class GalleryViewModel(
         viewModelScope.launch { appPreferences.setAiTextOptProfile(profile) }
     }
 
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        _uiState.update { it.copy(autoCheckUpdates = enabled) }
+        viewModelScope.launch { appPreferences.setAutoCheckUpdates(enabled) }
+    }
+
+    fun dismissSmartSearchPromo() {
+        _uiState.update { it.copy(smartSearchPromoDismissed = true) }
+        viewModelScope.launch { appPreferences.setSmartSearchPromoDismissed(true) }
+    }
+
+    fun ignoreSelectedAlbums() {
+        val toIgnore = _uiState.value.selectedFolders
+        if (toIgnore.isEmpty()) return
+        val next = (_uiState.value.ignoredFolders + toIgnore)
+            .sortedWith(String.CASE_INSENSITIVE_ORDER)
+            .toSet()
+        _uiState.update { state ->
+            state.copy(
+                ignoredFolders = next,
+                selectedFolders = emptySet(),
+                selectedFolder = state.selectedFolder?.takeIf { it !in next },
+                statusBannerMessage = if (toIgnore.size == 1) {
+                    "Ignored \"${toIgnore.first()}\""
+                } else {
+                    "Ignored ${toIgnore.size} albums"
+                },
+                statusBannerUndo = BannerUndoAction("Undo") {
+                    val restored = (_uiState.value.ignoredFolders - toIgnore)
+                    _uiState.update { s ->
+                        s.copy(
+                            ignoredFolders = restored,
+                            statusBannerMessage = "Restored ignored album${if (toIgnore.size == 1) "" else "s"}",
+                            statusBannerUndo = null
+                        )
+                    }
+                    viewModelScope.launch { appPreferences.setIgnoredFolders(restored) }
+                }
+            )
+        }
+        viewModelScope.launch { appPreferences.setIgnoredFolders(next) }
+    }
+
+    fun unignoreFolder(folderName: String) {
+        val next = _uiState.value.ignoredFolders - folderName
+        _uiState.update {
+            it.copy(
+                ignoredFolders = next,
+                statusBannerMessage = "Restored \"$folderName\"",
+                statusBannerUndo = null
+            )
+        }
+        viewModelScope.launch { appPreferences.setIgnoredFolders(next) }
+    }
+
+    fun clearIgnoredFolders() {
+        _uiState.update {
+            it.copy(
+                ignoredFolders = emptySet(),
+                statusBannerMessage = "All ignored albums restored",
+                statusBannerUndo = null
+            )
+        }
+        viewModelScope.launch { appPreferences.setIgnoredFolders(emptySet()) }
+    }
+
     suspend fun exportSettingsJson(): String = appPreferences.exportSettingsJson()
 
     fun importSettingsJson(rawJson: String) {
@@ -314,6 +408,8 @@ class GalleryViewModel(
                         trueDarkAmoled = imported.trueDarkAmoled,
                         hideBarsOnScroll = imported.hideBarsOnScroll,
                         liquidGlass = imported.liquidGlass,
+                        ignoredFolders = imported.ignoredFolders,
+                        autoCheckUpdates = imported.autoCheckUpdates,
                         statusBannerMessage = "Settings imported"
                     )
                 }

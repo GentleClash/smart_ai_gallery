@@ -486,18 +486,27 @@ class DevVerificationRunner(
         optProfile: OrtOptProfile,
         topK: Int = 5,
         minScore: Float = 0.0f,
-        folderName: String? = null
+        folderName: String? = null,
+        ignoredFolders: Set<String> = emptySet()
     ): List<SemanticSearchHit> = withContext(Dispatchers.IO) {
         if (query.isBlank()) return@withContext emptyList()
+        if (!folderName.isNullOrBlank() && folderName in ignoredFolders) return@withContext emptyList()
+        val ignoredList = ignoredFolders.toList()
         val textEmb = runtime.embedText(variant, query, backend, optProfile).normalized
         val scored = ArrayList<Pair<String, Float>>()
         var lastHash = ""
         val pageSize = 250
         while (true) {
-            val page = if (!folderName.isNullOrBlank()) {
-                dao.getPublicEmbeddingsInFolderAfter(variant.modelId, folderName, lastHash, pageSize)
-            } else {
-                dao.getPublicEmbeddingsAfter(variant.modelId, lastHash, pageSize)
+            val page = when {
+                !folderName.isNullOrBlank() -> {
+                    dao.getPublicEmbeddingsInFolderAfter(variant.modelId, folderName, lastHash, pageSize)
+                }
+                ignoredList.isNotEmpty() -> {
+                    dao.getPublicEmbeddingsAfterExcluding(variant.modelId, lastHash, pageSize, ignoredList)
+                }
+                else -> {
+                    dao.getPublicEmbeddingsAfter(variant.modelId, lastHash, pageSize)
+                }
             }
             if (page.isEmpty()) break
             lastHash = page.last().fileHash
