@@ -7,9 +7,10 @@ import java.util.Locale
 
 /**
  * Pure Kotlin CLIP BPE tokenizer matching MobileCLIP2's HuggingFace `tokenizer.json`
- * (`vocab = 49408`, `BOS = 49406`, `EOS = 49407`, `PAD = 49407`, `end_of_word_suffix = "</w>"`).
+ * (`vocab = 49408`, `BOS = 49406`, `EOS = 49407`, `PAD = 0`, `end_of_word_suffix = "</w>"`).
  *
  * Always produces an exact `[77]` `LongArray` safe for empty, normal, unicode, and >77-word queries.
+ * Padding uses `0` rather than `49407` because OpenCLIP / MobileCLIP2 pools at `argmax(input_ids)`.
  */
 class ClipBpeTokenizer private constructor(
     private val vocab: HashMap<String, Int>,
