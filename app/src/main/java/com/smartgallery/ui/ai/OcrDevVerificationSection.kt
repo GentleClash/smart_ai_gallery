@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,26 +17,21 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
-import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,32 +41,33 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.smartgallery.core.ai.OcrDevModelStore
+import com.smartgallery.core.ai.ModelPluginManager
 import com.smartgallery.core.ai.OcrDevVerificationReport
 import com.smartgallery.core.ai.OcrDevVerificationRunner
-import com.smartgallery.core.storage.StorageProfiler
+import com.smartgallery.core.ai.PluginVariant
 import com.smartgallery.data.local.dao.GalleryDao
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /**
- * Dev-only Step 1 verification card for PP-OCRv6 Small (`det` -> `cls` -> `rec`).
+ * Dev-only verification card for PP-OCRv6 Small backed by [ModelPluginManager].
  * Called exclusively inside `if (BuildConfig.IS_DEV_BUILD)` so R8 strips it from stable APKs.
  */
 @Composable
 internal fun OcrDevVerificationSection(
+    variant: PluginVariant,
+    isInstalled: Boolean,
+    pluginManager: ModelPluginManager,
     dao: GalleryDao,
+    availableFolders: List<String>,
     selectedTestFolder: String?,
-    onStatusMessage: (String) -> Unit
+    onOpenTestAlbumPicker: () -> Unit,
+    onClearTestFolder: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val downloadProgress by OcrDevModelStore.progress.collectAsState()
-
-    var installed by remember { mutableStateOf(OcrDevModelStore.isInstalledQuick(context)) }
-    var diskBytes by remember { mutableLongStateOf(OcrDevModelStore.diskBytes(context)) }
     var isRunning by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<OcrDevVerificationReport?>(null) }
 
@@ -91,120 +88,90 @@ internal fun OcrDevVerificationSection(
                 )
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "PP-OCRv6 Small (Step 1 DEV)",
+                        text = "OCR verification & benchmark (DEV)",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "det + PP-LCNet_x1_0_textline_ori + rec • ${StorageProfiler.formatBytes(OcrDevModelStore.TOTAL_BYTES)} FP32",
+                        text = "Integrity, YAML parse, 0°/180°/90° A/B & DEFAULT_CPU (NO_OPT vs. BASIC_OPT)",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Text(
-                    text = if (installed) "Ready" else "Missing",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (installed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
 
-            downloadProgress?.let { dp ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = if (dp.verifying) "Verifying ${dp.currentFileName}..."
-                        else "Downloading ${dp.currentFileName} (${dp.fileIndex}/${dp.fileCount})",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(onClick = { OcrDevModelStore.requestCancel() }) {
-                        Text("Cancel")
-                    }
-                }
-                LinearProgressIndicator(progress = { dp.fraction }, modifier = Modifier.fillMaxWidth())
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                    .clickable(enabled = availableFolders.isNotEmpty(), onClick = onOpenTestAlbumPicker)
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.FolderOpen,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
                 Text(
-                    text = "${StorageProfiler.formatBytes(dp.bytesDownloaded)} / ${StorageProfiler.formatBytes(dp.totalBytes)}",
-                    style = MaterialTheme.typography.labelSmall,
+                    text = "Test album: ${selectedTestFolder ?: "All photos"}",
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (selectedTestFolder != null) {
+                    TextButton(onClick = onClearTestFolder) {
+                        Icon(Icons.Default.Close, contentDescription = "Reset to all photos", modifier = Modifier.size(14.dp))
+                        Spacer(Modifier.width(2.dp))
+                        Text("All")
+                    }
+                } else {
+                    Text(
+                        text = if (availableFolders.isEmpty()) "No albums" else "Pick",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+
+            FilledTonalButton(
+                enabled = isInstalled && !isRunning,
+                onClick = {
+                    isRunning = true
+                    scope.launch {
+                        val runner = OcrDevVerificationRunner(context, pluginManager, dao)
+                        report = runner.runFullVerification(
+                            variant = variant,
+                            folderName = selectedTestFolder,
+                            maxSamples = 5
+                        )
+                        isRunning = false
+                    }
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (isRunning) {
+                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                } else {
+                    Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
+                }
+                Spacer(Modifier.width(6.dp))
+                Text("Verify & benchmark", maxLines = 1)
+            }
+
+            if (!isInstalled) {
+                Text(
+                    text = "Download PP-OCRv6 Small above to run verification checks.",
+                    style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (!installed) {
-                    Button(
-                        enabled = downloadProgress == null && !isRunning,
-                        onClick = {
-                            scope.launch {
-                                val res = OcrDevModelStore.downloadAll(context)
-                                installed = OcrDevModelStore.isInstalledQuick(context)
-                                diskBytes = OcrDevModelStore.diskBytes(context)
-                                res.onSuccess {
-                                    onStatusMessage("PP-OCRv6 Small files verified & ready")
-                                }.onFailure { err ->
-                                    onStatusMessage(
-                                        if (err is CancellationException) "OCR download cancelled"
-                                        else "OCR download failed: ${err.message ?: "error"}"
-                                    )
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Download OCR", maxLines = 1)
-                    }
-                } else {
-                    FilledTonalButton(
-                        enabled = !isRunning && downloadProgress == null,
-                        onClick = {
-                            isRunning = true
-                            scope.launch {
-                                val runner = OcrDevVerificationRunner(context, dao)
-                                report = runner.runFullVerification(
-                                    folderName = selectedTestFolder,
-                                    maxSamples = 5
-                                )
-                                isRunning = false
-                            }
-                        },
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        if (isRunning) {
-                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        } else {
-                            Icon(Icons.Default.Speed, contentDescription = null, modifier = Modifier.size(18.dp))
-                        }
-                        Spacer(Modifier.width(6.dp))
-                        Text("Verify & benchmark", maxLines = 1)
-                    }
-                }
-
-                if (diskBytes > 0L && downloadProgress == null && !isRunning) {
-                    OutlinedButton(onClick = {
-                        val freed = OcrDevModelStore.clearAll(context)
-                        installed = false
-                        diskBytes = 0L
-                        report = null
-                        onStatusMessage("Cleared OCR dev files (${StorageProfiler.formatBytes(freed)})")
-                    }) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Clear", maxLines = 1)
-                    }
-                }
-            }
-
-            Text(
-                text = "Uses test album above (${selectedTestFolder ?: "All photos"}, up to 5 samples) + synthetic 0°/180°/90° A/B + DEFAULT_CPU (NO_OPT vs. BASIC_OPT).",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
 
             report?.let { r ->
                 val md = remember(r) { r.toMarkdown() }

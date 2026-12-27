@@ -28,12 +28,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import com.smartgallery.core.ai.AiModelVariant
+import com.smartgallery.core.ai.PluginVariant
 import com.smartgallery.core.storage.StorageProfiler
 
 @Composable
 internal fun ModelVariantCard(
-    variant: AiModelVariant,
+    variant: PluginVariant,
     isInstalled: Boolean,
     hasOtherInstalled: Boolean,
     isRecommended: Boolean,

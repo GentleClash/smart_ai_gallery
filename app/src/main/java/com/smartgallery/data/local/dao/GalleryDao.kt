@@ -600,6 +600,9 @@ interface GalleryDao {
     @Query("UPDATE media_files SET index_status = index_status | :bitmask WHERE file_hash IN (:fileHashes)")
     suspend fun markIndexStatusBitBatch(fileHashes: List<String>, bitmask: Int)
 
+    @Query("UPDATE media_files SET index_status = index_status & ~:bitmask WHERE (index_status & :bitmask) != 0")
+    suspend fun clearIndexStatusBit(bitmask: Int)
+
     @Transaction
     suspend fun commitEmbeddingsBatch(
         embeddings: List<MediaEmbeddingEntity>,

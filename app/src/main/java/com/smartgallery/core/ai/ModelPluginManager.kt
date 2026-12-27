@@ -1,6 +1,7 @@
 package com.smartgallery.core.ai
 
 import android.content.Context
+import com.smartgallery.data.local.dao.GalleryDao
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -69,13 +70,13 @@ class ModelPluginManager(context: Context) {
         cleanupOrphanedTempFiles()
     }
 
-    fun getVariantDir(variant: AiModelVariant): File =
+    fun getVariantDir(variant: PluginVariant): File =
         File(File(pluginsRootDir, variant.pluginId), variant.modelId)
 
-    fun getVariantFile(variant: AiModelVariant, localFileName: String): File =
+    fun getVariantFile(variant: PluginVariant, localFileName: String): File =
         File(getVariantDir(variant), localFileName)
 
-    fun isVariantInstalledQuick(variant: AiModelVariant): Boolean {
+    fun isVariantInstalledQuick(variant: PluginVariant): Boolean {
         val dir = getVariantDir(variant)
         if (!dir.exists()) return false
         return variant.files.all { spec ->
@@ -84,12 +85,12 @@ class ModelPluginManager(context: Context) {
         }
     }
 
-    fun getInstalledVariantForPlugin(pluginId: String): AiModelVariant? {
+    fun getInstalledVariantForPlugin(pluginId: String): PluginVariant? {
         val plugin = AiPluginRegistry.ALL_PLUGINS.firstOrNull { it.pluginId == pluginId } ?: return null
         return plugin.variants.firstOrNull { isVariantInstalledQuick(it) }
     }
 
-    fun getVariantDiskBytes(variant: AiModelVariant): Long {
+    fun getVariantDiskBytes(variant: PluginVariant): Long {
         val dir = getVariantDir(variant)
         if (!dir.exists()) return 0L
         var sum = 0L
@@ -127,7 +128,7 @@ class ModelPluginManager(context: Context) {
     /**
      * Used by Dev Verification to verify `.tmp` creation & cleanup without touching real model files.
      */
-    fun simulateTempFileCleanupCheck(variant: AiModelVariant): Pair<Boolean, String> {
+    fun simulateTempFileCleanupCheck(variant: PluginVariant): Pair<Boolean, String> {
         val dir = getVariantDir(variant).apply { mkdirs() }
         val fakeTmp = File(dir, "interrupted_test.onnx.tmp")
         return try {
@@ -154,7 +155,7 @@ class ModelPluginManager(context: Context) {
      * Enforces single-variant-per-plugin by removing any other installed variant of the same plugin
      * once the new variant is completely downloaded and verified.
      */
-    suspend fun downloadVariant(variant: AiModelVariant): Result<AiModelVariant> =
+    suspend fun downloadVariant(variant: PluginVariant): Result<PluginVariant> =
         withContext(Dispatchers.IO) {
             cancelRequested = false
             cleanupOrphanedTempFiles()
@@ -320,7 +321,7 @@ class ModelPluginManager(context: Context) {
         }
     }
 
-    suspend fun verifyVariantIntegrity(variant: AiModelVariant): PluginIntegrityReport =
+    suspend fun verifyVariantIntegrity(variant: PluginVariant): PluginIntegrityReport =
         withContext(Dispatchers.IO) {
             val dir = getVariantDir(variant)
             val checks = variant.files.map { spec ->
@@ -356,15 +357,24 @@ class ModelPluginManager(context: Context) {
             )
         }
 
-    suspend fun uninstallVariant(variant: AiModelVariant): Long = withContext(Dispatchers.IO) {
-        val freed = getVariantDiskBytes(variant)
-        val dir = getVariantDir(variant)
-        if (dir.exists()) {
-            dir.deleteRecursively()
+    /**
+     * Deletes [variant] files from disk and, for OCR plugins, resets [variant.indexBitmaskFlag]
+     * (`index_status = index_status & ~16`) when [dao] is supplied so reinstalling OCR does not
+     * skip previously indexed photos. (Step 3 will also delete `media_ocr` rows here.)
+     */
+    suspend fun uninstallVariant(variant: PluginVariant, dao: GalleryDao? = null): Long =
+        withContext(Dispatchers.IO) {
+            val freed = getVariantDiskBytes(variant)
+            val dir = getVariantDir(variant)
+            if (dir.exists()) {
+                dir.deleteRecursively()
+            }
+            if (dao != null && variant.config is OcrModelConfig) {
+                dao.clearIndexStatusBit(variant.indexBitmaskFlag)
+            }
+            cleanupOrphanedTempFiles()
+            freed
         }
-        cleanupOrphanedTempFiles()
-        freed
-    }
 
     private fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

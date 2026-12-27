@@ -348,8 +348,9 @@ fun SmartGalleryApp(
     val indexSingleMediaForSmartSearch: (MediaFileEntity) -> Unit = { target ->
         if (!isIndexingSingleViewerMedia) {
             val app = context.applicationContext as? SmartGalleryApplication
-            val variant = com.smartgallery.core.ai.AiPluginRegistry.findVariant(uiState.activeAiModelId)
-            if (app == null || variant == null) {
+            val variant = com.smartgallery.core.ai.AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
+            val clip = variant?.clipConfig
+            if (app == null || variant == null || clip == null) {
                 viewModel.showStatusMessage("Download a Smart Search model in Settings first")
             } else {
                 isIndexingSingleViewerMedia = true
@@ -363,15 +364,15 @@ fun SmartGalleryApp(
                             ) ?: error("Could not decode image")
                             val backend = if (BuildConfig.IS_DEV_BUILD) {
                                 com.smartgallery.core.ai.OrtBackend.entries.firstOrNull { it.name == uiState.aiVisionBackend }
-                                    ?: variant.fixedVisionBackend
+                                    ?: clip.fixedVisionBackend
                             } else {
-                                variant.fixedVisionBackend
+                                clip.fixedVisionBackend
                             }
                             val opt = if (BuildConfig.IS_DEV_BUILD) {
                                 com.smartgallery.core.ai.OrtOptProfile.entries.firstOrNull { it.name == uiState.aiVisionOptProfile }
-                                    ?: variant.fixedVisionOptProfile
+                                    ?: clip.fixedVisionOptProfile
                             } else {
-                                variant.fixedVisionOptProfile
+                                clip.fixedVisionOptProfile
                             }
                             val stats = app.mobileClipRuntime.openVisionSession(
                                 variant = variant,
@@ -1452,8 +1453,12 @@ fun SmartGalleryApp(
                                                 com.smartgallery.core.ai.AiPluginRegistry.ALL_PLUGINS
                                                     .flatMap { it.variants }
                                                     .forEach { v ->
-                                                        dao.deleteEmbeddingsForModel(v.modelId)
-                                                        dao.clearFailuresForModel(v.modelId)
+                                                        if (v.config is com.smartgallery.core.ai.ClipModelConfig) {
+                                                            dao.deleteEmbeddingsForModel(v.modelId)
+                                                            dao.clearFailuresForModel(v.modelId)
+                                                        } else if (v.config is com.smartgallery.core.ai.OcrModelConfig) {
+                                                            dao.clearIndexStatusBit(v.indexBitmaskFlag)
+                                                        }
                                                     }
                                             }
                                             viewModel.clearStorageBucket(com.smartgallery.core.storage.StorageBucketId.AI_MODELS)
@@ -1651,7 +1656,7 @@ fun SmartGalleryApp(
             val viewerMedia = activeViewerMedia ?: lastViewerMedia
             if (viewerMedia != null) {
                 LaunchedEffect(viewerMedia.fileHash, uiState.activeAiModelId, hasInstalledAiModel) {
-                    val variant = com.smartgallery.core.ai.AiPluginRegistry.findVariant(uiState.activeAiModelId)
+                    val variant = com.smartgallery.core.ai.AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
                     if (variant == null || hasInstalledAiModel != true ||
                         viewerMedia.isPrivate != 0 || viewerMedia.isTrashed != 0 ||
                         viewerMedia.mimeType.startsWith("video/", ignoreCase = true)

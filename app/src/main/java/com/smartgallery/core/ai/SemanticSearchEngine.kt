@@ -23,7 +23,7 @@ class SemanticSearchEngine(
      * and excluding [ignoredFolders]) and returns the top-[topK] matches with score >= [minScore].
      */
     suspend fun search(
-        variant: AiModelVariant,
+        variant: PluginVariant,
         query: String,
         backend: OrtBackend,
         optProfile: OrtOptProfile,

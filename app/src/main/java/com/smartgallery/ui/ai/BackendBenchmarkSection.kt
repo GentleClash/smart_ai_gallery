@@ -47,7 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.smartgallery.core.ai.AiIndexJobPhase
 import com.smartgallery.core.ai.AiIndexingProgressState
-import com.smartgallery.core.ai.AiModelVariant
+import com.smartgallery.core.ai.PluginVariant
 import com.smartgallery.core.ai.BackendBenchmarkResult
 import com.smartgallery.core.ai.CrashGuardStatus
 import com.smartgallery.core.ai.DevVerificationReport
@@ -58,7 +58,7 @@ import java.util.Locale
 
 @Composable
 internal fun BackendBenchmarkSection(
-    activeVariant: AiModelVariant?,
+    activeVariant: PluginVariant?,
     visionBackend: OrtBackend,
     textBackend: OrtBackend,
     visionOpt: OrtOptProfile,
@@ -79,12 +79,12 @@ internal fun BackendBenchmarkSection(
     onSetTextOptProfile: (OrtOptProfile) -> Unit,
     onOpenTestAlbumPicker: () -> Unit,
     onClearTestFolder: () -> Unit,
-    onRunCoreChecks: (AiModelVariant) -> Unit,
-    onRunBenchmarkMatrix: (AiModelVariant) -> Unit,
-    onRunBatch100: (AiModelVariant) -> Unit,
+    onRunCoreChecks: (PluginVariant) -> Unit,
+    onRunBenchmarkMatrix: (PluginVariant) -> Unit,
+    onRunBatch100: (PluginVariant) -> Unit,
     onUnloadText: () -> Unit,
     onApplyWinners: (BackendBenchmarkResult) -> Unit,
-    onClearFailures: (AiModelVariant) -> Unit
+    onClearFailures: (PluginVariant) -> Unit
 ) {
     val context = LocalContext.current
 

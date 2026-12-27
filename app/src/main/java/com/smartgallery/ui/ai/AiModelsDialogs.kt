@@ -11,28 +11,28 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import com.smartgallery.BuildConfig
-import com.smartgallery.core.ai.AiModelVariant
+import com.smartgallery.core.ai.PluginVariant
 import com.smartgallery.core.storage.StorageProfiler
 import com.smartgallery.ui.components.AlbumPickerSheet
 
 @Composable
 internal fun AiModelsDialogs(
     diskBytes: Long,
-    postDownloadChoice: AiModelVariant?,
-    manualHeatWarning: AiModelVariant?,
-    pendingSwitchVariant: AiModelVariant?,
-    confirmUninstallVariant: AiModelVariant?,
+    postDownloadChoice: PluginVariant?,
+    manualHeatWarning: PluginVariant?,
+    pendingSwitchVariant: PluginVariant?,
+    confirmUninstallVariant: PluginVariant?,
     showTestAlbumPicker: Boolean,
     availableFolders: List<String>,
     onDismissPostDownload: () -> Unit,
-    onChooseIdleScheduling: (AiModelVariant) -> Unit,
-    onChooseManualFromPostDownload: (AiModelVariant) -> Unit,
+    onChooseIdleScheduling: (PluginVariant) -> Unit,
+    onChooseManualFromPostDownload: (PluginVariant) -> Unit,
     onDismissHeatWarning: () -> Unit,
-    onConfirmManualIndexing: (AiModelVariant) -> Unit,
+    onConfirmManualIndexing: (PluginVariant) -> Unit,
     onDismissSwitchVariant: () -> Unit,
-    onConfirmSwitchVariant: (AiModelVariant) -> Unit,
+    onConfirmSwitchVariant: (PluginVariant) -> Unit,
     onDismissUninstall: () -> Unit,
-    onConfirmUninstall: (AiModelVariant) -> Unit,
+    onConfirmUninstall: (PluginVariant) -> Unit,
     onSelectTestAlbum: (String) -> Unit,
     onDismissTestAlbumPicker: () -> Unit
 ) {

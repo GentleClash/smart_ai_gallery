@@ -2,6 +2,7 @@ package com.smartgallery.core.ai
 
 import android.app.ActivityManager
 import android.content.Context
+import com.smartgallery.data.local.entity.IndexStatusBitmask
 
 /**
  * Execution backend options evaluated in Dev Verification.
@@ -26,28 +27,30 @@ enum class AiIndexingScheduleMode(val label: String) {
     MANUAL("Manual only")
 }
 
+/**
+ * Describes a single downloadable artifact inside a [PluginVariant].
+ *
+ * Single-repo plugins leave [fullUrl] null and resolve against [PluginVariant.baseUrl] + [relativePath].
+ * Multi-repo plugins (such as PP-OCRv6 across `det`, `cls`, and `rec` repos) supply [fullUrl] per file.
+ */
 data class PluginFileSpec(
     val relativePath: String,
     val localFileName: String,
     val exactBytes: Long,
-    val sha256: String
+    val sha256: String,
+    val fullUrl: String? = null
 ) {
-    fun url(baseUrl: String): String = "${baseUrl.trimEnd('/')}/$relativePath"
+    fun url(baseUrl: String): String =
+        fullUrl ?: "${baseUrl.trimEnd('/')}/$relativePath"
 }
 
-data class AiModelVariant(
-    val pluginId: String,
-    val modelId: String,
-    val variantLabel: String,
-    val shortDescription: String,
-    val recommendedFor: String,
-    val minRecommendedRamGb: Int,
+/**
+ * Model-family-specific configuration attached to a shared [PluginVariant].
+ */
+sealed class ModelConfig
+
+data class ClipModelConfig(
     val embeddingDim: Int,
-    val indexBitmaskFlag: Int,
-    val licenseName: String,
-    val licenseSummary: String,
-    val baseUrl: String,
-    val files: List<PluginFileSpec>,
     val visionFileName: String,
     val textFileName: String,
     val tokenizerFileName: String,
@@ -56,8 +59,43 @@ data class AiModelVariant(
     val fixedVisionOptProfile: OrtOptProfile,
     val fixedTextBackend: OrtBackend,
     val fixedTextOptProfile: OrtOptProfile
+) : ModelConfig()
+
+data class OcrModelConfig(
+    val detFileName: String,
+    val detConfigFileName: String,
+    val clsFileName: String,
+    val clsConfigFileName: String,
+    val recFileName: String,
+    val recConfigFileName: String,
+    val fixedBackend: OrtBackend,
+    val fixedOptProfile: OrtOptProfile,
+    val scriptCoverage: String
+) : ModelConfig()
+
+data class PluginVariant(
+    val pluginId: String,
+    val modelId: String,
+    val variantLabel: String,
+    val shortDescription: String,
+    val recommendedFor: String,
+    val minRecommendedRamGb: Int,
+    val indexBitmaskFlag: Int,
+    val licenseName: String,
+    val licenseSummary: String,
+    val baseUrl: String,
+    val files: List<PluginFileSpec>,
+    val config: ModelConfig
 ) {
     val totalBytes: Long get() = files.sumOf { it.exactBytes }
+    val clipConfig: ClipModelConfig? get() = config as? ClipModelConfig
+    val ocrConfig: OcrModelConfig? get() = config as? OcrModelConfig
+
+    fun requireClipConfig(): ClipModelConfig =
+        requireNotNull(clipConfig) { "Variant $modelId is not a CLIP model" }
+
+    fun requireOcrConfig(): OcrModelConfig =
+        requireNotNull(ocrConfig) { "Variant $modelId is not an OCR model" }
 }
 
 data class AiModelPlugin(
@@ -68,7 +106,7 @@ data class AiModelPlugin(
     val licenseUrl: String,
     val sourceRepoUrl: String,
     val pinnedRevision: String,
-    val variants: List<AiModelVariant>
+    val variants: List<PluginVariant>
 )
 
 /**
@@ -80,6 +118,9 @@ object AiPluginRegistry {
     const val MOBILECLIP2_PLUGIN_ID = "mobileclip2"
     const val MOBILECLIP2_S0_ID = "mobileclip2-s0-fp16"
     const val MOBILECLIP2_S2_ID = "mobileclip2-s2-fp16"
+
+    const val PPOCRV6_PLUGIN_ID = "ppocrv6"
+    const val PPOCRV6_SMALL_ID = "ppocrv6-small-fp32"
 
     private const val MC2_BASE_URL =
         "https://huggingface.co/GentleClash/mobileclip2-onnx-fp16/resolve/v1.0.0"
@@ -99,15 +140,14 @@ object AiPluginRegistry {
         )
     )
 
-    val MOBILECLIP2_S0 = AiModelVariant(
+    val MOBILECLIP2_S0 = PluginVariant(
         pluginId = MOBILECLIP2_PLUGIN_ID,
         modelId = MOBILECLIP2_S0_ID,
         variantLabel = "S0 (Fast & Light)",
         shortDescription = "Smaller vision encoder (~22 MB) paired with S0 text encoder (~121 MB). Lower RAM and faster indexing.",
         recommendedFor = "Older devices or < 8 GB RAM",
         minRecommendedRamGb = 4,
-        embeddingDim = 512,
-        indexBitmaskFlag = 1,
+        indexBitmaskFlag = IndexStatusBitmask.CLIP_EMBEDDED,
         licenseName = "apple-amlr",
         licenseSummary = "Apple Sample Code License (apple-amlr). Optional local download; runs fully offline after download.",
         baseUrl = MC2_BASE_URL,
@@ -137,28 +177,30 @@ object AiPluginRegistry {
                 sha256 = "8c1c02280bd0edb8257c70c475e1cf06d936f5ff3a37bc13d1e9db9674356803"
             )
         ) + SHARED_TOKENIZER_FILES,
-        visionFileName = "vision_model.onnx",
-        textFileName = "text_model.onnx",
-        tokenizerFileName = "tokenizer.json",
-        tokenizerConfigFileName = "tokenizer_config.json",
-        // Verified via Xiaomi 2511FPC34I 4×2 matrix:
-        // Vision XNNPACK produced 512/512 NaN/Inf; Default CPU + NO_OPT was fastest (133ms) and lowest RAM (25.8MB).
-        fixedVisionBackend = OrtBackend.DEFAULT_CPU,
-        fixedVisionOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
-        // Text XNNPACK + BASIC_OPT was 7.4× faster (196.7ms vs 1449.7ms), half RAM (61.9MB vs 128.7MB), cos=0.99998.
-        fixedTextBackend = OrtBackend.XNNPACK,
-        fixedTextOptProfile = OrtOptProfile.BASIC_OPT
+        config = ClipModelConfig(
+            embeddingDim = 512,
+            visionFileName = "vision_model.onnx",
+            textFileName = "text_model.onnx",
+            tokenizerFileName = "tokenizer.json",
+            tokenizerConfigFileName = "tokenizer_config.json",
+            // Verified via Xiaomi 2511FPC34I 4×2 matrix:
+            // Vision XNNPACK produced 512/512 NaN/Inf; Default CPU + NO_OPT was fastest (133ms) and lowest RAM (25.8MB).
+            fixedVisionBackend = OrtBackend.DEFAULT_CPU,
+            fixedVisionOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
+            // Text XNNPACK + BASIC_OPT was 7.4× faster (196.7ms vs 1449.7ms), half RAM (61.9MB vs 128.7MB), cos=0.99998.
+            fixedTextBackend = OrtBackend.XNNPACK,
+            fixedTextOptProfile = OrtOptProfile.BASIC_OPT
+        )
     )
 
-    val MOBILECLIP2_S2 = AiModelVariant(
+    val MOBILECLIP2_S2 = PluginVariant(
         pluginId = MOBILECLIP2_PLUGIN_ID,
         modelId = MOBILECLIP2_S2_ID,
         variantLabel = "S2 (Higher Accuracy)",
         shortDescription = "Larger vision encoder (~68 MB) paired with S2 text encoder (~121 MB). Better retrieval accuracy.",
         recommendedFor = "Modern devices with 8+ GB RAM",
         minRecommendedRamGb = 8,
-        embeddingDim = 512,
-        indexBitmaskFlag = 1,
+        indexBitmaskFlag = IndexStatusBitmask.CLIP_EMBEDDED,
         licenseName = "apple-amlr",
         licenseSummary = "Apple Sample Code License (apple-amlr). Optional local download; runs fully offline after download.",
         baseUrl = MC2_BASE_URL,
@@ -188,17 +230,20 @@ object AiPluginRegistry {
                 sha256 = "8c1c02280bd0edb8257c70c475e1cf06d936f5ff3a37bc13d1e9db9674356803"
             )
         ) + SHARED_TOKENIZER_FILES,
-        visionFileName = "vision_model.onnx",
-        textFileName = "text_model.onnx",
-        tokenizerFileName = "tokenizer.json",
-        tokenizerConfigFileName = "tokenizer_config.json",
-        // Verified via Xiaomi 2511FPC34I 4×2 matrix:
-        // Vision XNNPACK produced 512/512 NaN/Inf; Default CPU + NO_OPT was fastest (286ms) and lowest RAM (75.6MB).
-        fixedVisionBackend = OrtBackend.DEFAULT_CPU,
-        fixedVisionOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
-        // Text XNNPACK + BASIC_OPT was 7.6× faster (193.0ms vs 1468.3ms), half RAM (61.8MB vs 128.6MB), cos=0.99998.
-        fixedTextBackend = OrtBackend.XNNPACK,
-        fixedTextOptProfile = OrtOptProfile.BASIC_OPT
+        config = ClipModelConfig(
+            embeddingDim = 512,
+            visionFileName = "vision_model.onnx",
+            textFileName = "text_model.onnx",
+            tokenizerFileName = "tokenizer.json",
+            tokenizerConfigFileName = "tokenizer_config.json",
+            // Verified via Xiaomi 2511FPC34I 4×2 matrix:
+            // Vision XNNPACK produced 512/512 NaN/Inf; Default CPU + NO_OPT was fastest (286ms) and lowest RAM (75.6MB).
+            fixedVisionBackend = OrtBackend.DEFAULT_CPU,
+            fixedVisionOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
+            // Text XNNPACK + BASIC_OPT was 7.6× faster (193.0ms vs 1468.3ms), half RAM (61.8MB vs 128.6MB), cos=0.99998.
+            fixedTextBackend = OrtBackend.XNNPACK,
+            fixedTextOptProfile = OrtOptProfile.BASIC_OPT
+        )
     )
 
     val MOBILECLIP2_PLUGIN = AiModelPlugin(
@@ -212,19 +257,103 @@ object AiPluginRegistry {
         variants = listOf(MOBILECLIP2_S0, MOBILECLIP2_S2)
     )
 
-    val ALL_PLUGINS: List<AiModelPlugin> = listOf(MOBILECLIP2_PLUGIN)
+    val PPOCRV6_SMALL = PluginVariant(
+        pluginId = PPOCRV6_PLUGIN_ID,
+        modelId = PPOCRV6_SMALL_ID,
+        variantLabel = "PP-OCRv6 Small (~35 MB FP32)",
+        shortDescription = "Detection + text-line orientation + recognition (~36.2 MiB FP32). Reads English, Latin, Chinese, and Japanese text.",
+        recommendedFor = "Screenshots, receipts, documents & photos with text",
+        minRecommendedRamGb = 4,
+        indexBitmaskFlag = IndexStatusBitmask.OCR_EXTRACTED,
+        licenseName = "Apache-2.0",
+        licenseSummary = "Apache License 2.0 (PaddlePaddle). Optional local download (~36.2 MiB FP32); runs fully offline after download.",
+        baseUrl = "https://huggingface.co/PaddlePaddle",
+        files = listOf(
+            PluginFileSpec(
+                relativePath = "PP-OCRv6_small_det_onnx/inference.onnx",
+                localFileName = "det.onnx",
+                exactBytes = 9880512L,
+                sha256 = "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx"
+            ),
+            PluginFileSpec(
+                relativePath = "PP-OCRv6_small_det_onnx/inference.yml",
+                localFileName = "det_inference.yml",
+                exactBytes = 885L,
+                sha256 = "193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.yml"
+            ),
+            PluginFileSpec(
+                relativePath = "PP-LCNet_x1_0_textline_ori_onnx/inference.onnx",
+                localFileName = "cls.onnx",
+                exactBytes = 6777816L,
+                sha256 = "38aa97cd4be591e0ad304e659f07ba30d946f27a63315433f6659c69c8778345",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_textline_ori_onnx/resolve/7fdcf3cf7061163eda7183b224aa334bd33068f7/inference.onnx"
+            ),
+            PluginFileSpec(
+                relativePath = "PP-LCNet_x1_0_textline_ori_onnx/inference.yml",
+                localFileName = "cls_inference.yml",
+                exactBytes = 735L,
+                sha256 = "8d5120d0e1a30a9df7ed46aa9119da3796ed066777089d1c1d705f132d5e90f9",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-LCNet_x1_0_textline_ori_onnx/resolve/7fdcf3cf7061163eda7183b224aa334bd33068f7/inference.yml"
+            ),
+            PluginFileSpec(
+                relativePath = "PP-OCRv6_small_rec_onnx/inference.onnx",
+                localFileName = "rec.onnx",
+                exactBytes = 21159378L,
+                sha256 = "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx"
+            ),
+            PluginFileSpec(
+                relativePath = "PP-OCRv6_small_rec_onnx/inference.yml",
+                localFileName = "rec_inference.yml",
+                exactBytes = 150579L,
+                sha256 = "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1",
+                fullUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml"
+            )
+        ),
+        config = OcrModelConfig(
+            detFileName = "det.onnx",
+            detConfigFileName = "det_inference.yml",
+            clsFileName = "cls.onnx",
+            clsConfigFileName = "cls_inference.yml",
+            recFileName = "rec.onnx",
+            recConfigFileName = "rec_inference.yml",
+            // Verified via Xiaomi 2511FPC34I Step 1 benchmark:
+            // XNNPACK degraded PP-OCRv6; DEFAULT_CPU + BASIC_OPT beat NO_OPT (10117ms vs 11174ms, ΔRAM 43.7MB vs 43.2MB, exactParity=true).
+            fixedBackend = OrtBackend.DEFAULT_CPU,
+            fixedOptProfile = OrtOptProfile.BASIC_OPT,
+            scriptCoverage = "English, Latin, Chinese & Japanese"
+        )
+    )
 
-    fun findVariant(modelId: String?): AiModelVariant? {
+    val PPOCRV6_PLUGIN = AiModelPlugin(
+        pluginId = PPOCRV6_PLUGIN_ID,
+        displayName = "Text Recognition (PP-OCRv6 Small)",
+        summary = "Offline OCR for screenshots, documents & receipts (~35 MB FP32 • English, Latin, Chinese, Japanese).",
+        licenseName = "Apache-2.0",
+        licenseUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx",
+        sourceRepoUrl = "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx",
+        pinnedRevision = "pinned-sha",
+        variants = listOf(PPOCRV6_SMALL)
+    )
+
+    val ALL_PLUGINS: List<AiModelPlugin> = listOf(MOBILECLIP2_PLUGIN, PPOCRV6_PLUGIN)
+
+    fun findVariant(modelId: String?): PluginVariant? {
         if (modelId.isNullOrBlank()) return null
         return ALL_PLUGINS.asSequence()
             .flatMap { it.variants.asSequence() }
             .firstOrNull { it.modelId == modelId }
     }
 
+    fun findClipVariant(modelId: String?): PluginVariant? =
+        findVariant(modelId)?.takeIf { it.config is ClipModelConfig }
+
     /**
      * Suggests S0 vs S2 based on total device RAM and CPU core count.
      */
-    fun recommendMobileClipVariant(context: Context): AiModelVariant {
+    fun recommendMobileClipVariant(context: Context): PluginVariant {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
         val info = ActivityManager.MemoryInfo()
         am?.getMemoryInfo(info)

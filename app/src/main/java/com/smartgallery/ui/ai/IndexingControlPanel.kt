@@ -26,7 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.smartgallery.core.ai.AiIndexJobPhase
 import com.smartgallery.core.ai.AiIndexingProgressState
-import com.smartgallery.core.ai.AiModelVariant
+import com.smartgallery.core.ai.PluginVariant
 import com.smartgallery.core.ai.CrashGuardStatus
 import com.smartgallery.core.ai.ThermalBatterySnapshot
 import com.smartgallery.core.ai.ThermalMonitor
@@ -35,7 +35,7 @@ import java.util.Locale
 
 @Composable
 internal fun IndexingControlPanel(
-    activeVariant: AiModelVariant,
+    activeVariant: PluginVariant,
     embeddedCount: Int,
     totalPublicImages: Int,
     diskBytes: Long,

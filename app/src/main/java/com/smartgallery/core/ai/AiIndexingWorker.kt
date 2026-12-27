@@ -97,7 +97,8 @@ class AiIndexingWorker(
         val prefs = AppPreferences(applicationContext)
         val settings = prefs.settings.first()
         val modelId = requestedModelId ?: settings.activeAiModelId ?: return Result.success()
-        val variant = AiPluginRegistry.findVariant(modelId) ?: return Result.success()
+        val variant = AiPluginRegistry.findClipVariant(modelId) ?: return Result.success()
+        val clip = variant.requireClipConfig()
 
         val pluginManager = ModelPluginManager(applicationContext)
         if (!pluginManager.isVariantInstalledQuick(variant)) {
@@ -167,15 +168,15 @@ class AiIndexingWorker(
 
         val preferredBackend = if (BuildConfig.IS_DEV_BUILD) {
             OrtBackend.entries.firstOrNull { it.name == settings.aiVisionBackend }
-                ?: variant.fixedVisionBackend
+                ?: clip.fixedVisionBackend
         } else {
-            variant.fixedVisionBackend
+            clip.fixedVisionBackend
         }
         val preferredOpt = if (BuildConfig.IS_DEV_BUILD) {
             OrtOptProfile.entries.firstOrNull { it.name == settings.aiVisionOptProfile }
-                ?: variant.fixedVisionOptProfile
+                ?: clip.fixedVisionOptProfile
         } else {
-            variant.fixedVisionOptProfile
+            clip.fixedVisionOptProfile
         }
 
         // Reclaim thumbnail memory if available RAM is under 2.2 GB before loading ONNX Runtime

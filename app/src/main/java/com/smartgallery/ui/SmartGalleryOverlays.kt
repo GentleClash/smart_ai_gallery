@@ -238,9 +238,10 @@ fun GallerySearchOverlayHost(
         uiState.ignoredFolders
     ) {
         val q = uiState.searchQuery.trim()
-        val variant = AiPluginRegistry.findVariant(uiState.activeAiModelId)
+        val variant = AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
+        val clip = variant?.clipConfig
         val app = context.applicationContext as? SmartGalleryApplication
-        if (!inSearch || uiState.activeTab != GalleryTab.TIMELINE || q.length < 2 || variant == null || app == null ||
+        if (!inSearch || uiState.activeTab != GalleryTab.TIMELINE || q.length < 2 || variant == null || clip == null || app == null ||
             !app.modelPluginManager.isVariantInstalledQuick(variant)
         ) {
             semanticHits = emptyList()
@@ -251,15 +252,15 @@ fun GallerySearchOverlayHost(
         semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) "AI search…" else "Smart search…"
         val backend = if (BuildConfig.IS_DEV_BUILD) {
             OrtBackend.entries.firstOrNull { it.name == uiState.aiTextBackend }
-                ?: variant.fixedTextBackend
+                ?: clip.fixedTextBackend
         } else {
-            variant.fixedTextBackend
+            clip.fixedTextBackend
         }
         val opt = if (BuildConfig.IS_DEV_BUILD) {
             OrtOptProfile.entries.firstOrNull { it.name == uiState.aiTextOptProfile }
-                ?: variant.fixedTextOptProfile
+                ?: clip.fixedTextOptProfile
         } else {
-            variant.fixedTextOptProfile
+            clip.fixedTextOptProfile
         }
         val result = runCatching {
             app.semanticSearchEngine.search(

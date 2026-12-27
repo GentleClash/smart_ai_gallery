@@ -44,7 +44,7 @@ class VisionSessionHandle internal constructor(
     private val env: OrtEnvironment,
     private val options: OrtSession.SessionOptions,
     private val session: OrtSession,
-    val variant: AiModelVariant,
+    val variant: PluginVariant,
     val backend: OrtBackend,
     val actualOptProfile: OrtOptProfile
 ) : Closeable {
@@ -109,13 +109,14 @@ class MobileClipRuntime(private val pluginManager: ModelPluginManager) {
      * Opens a dedicated reusable `vision_model.onnx` session with automatic low-RAM fallback.
      */
     fun openVisionSession(
-        variant: AiModelVariant,
+        variant: PluginVariant,
         backend: OrtBackend,
         preferredOptProfile: OrtOptProfile = OrtOptProfile.BASIC_OPT,
         threads: Int = defaultThreadCount(),
         allowFallback: Boolean = true
     ): SessionLoadResult<VisionSessionHandle> {
-        val modelFile = pluginManager.getVariantFile(variant, variant.visionFileName)
+        val clip = variant.requireClipConfig()
+        val modelFile = pluginManager.getVariantFile(variant, clip.visionFileName)
         require(modelFile.exists()) { "Vision model file missing: ${modelFile.name}" }
         val (opts, session, actualProfile, loadMs, fallbackUsed) = loadOrtSession(
             modelFile = modelFile,
@@ -137,7 +138,7 @@ class MobileClipRuntime(private val pluginManager: ModelPluginManager) {
      * Lazy-loads `text_model.onnx` and `tokenizer.json` for search or dev verification.
      */
     suspend fun ensureTextLoaded(
-        variant: AiModelVariant,
+        variant: PluginVariant,
         backend: OrtBackend,
         preferredOptProfile: OrtOptProfile = OrtOptProfile.BASIC_OPT,
         threads: Int = defaultThreadCount()
@@ -159,8 +160,9 @@ class MobileClipRuntime(private val pluginManager: ModelPluginManager) {
                 }
                 unloadTextLocked()
             }
-            val textFile = pluginManager.getVariantFile(variant, variant.textFileName)
-            val tokFile = pluginManager.getVariantFile(variant, variant.tokenizerFileName)
+            val clip = variant.requireClipConfig()
+            val textFile = pluginManager.getVariantFile(variant, clip.textFileName)
+            val tokFile = pluginManager.getVariantFile(variant, clip.tokenizerFileName)
             require(textFile.exists()) { "Text model missing: ${textFile.name}" }
             require(tokFile.exists()) { "Tokenizer missing: ${tokFile.name}" }
 
@@ -192,7 +194,7 @@ class MobileClipRuntime(private val pluginManager: ModelPluginManager) {
     }
 
     suspend fun embedText(
-        variant: AiModelVariant,
+        variant: PluginVariant,
         query: String,
         backend: OrtBackend,
         preferredOptProfile: OrtOptProfile = OrtOptProfile.BASIC_OPT,
@@ -221,14 +223,15 @@ class MobileClipRuntime(private val pluginManager: ModelPluginManager) {
      * Opens a temporary standalone text session for isolated dev benchmarking without mutating the cached session.
      */
     fun openTempTextSession(
-        variant: AiModelVariant,
+        variant: PluginVariant,
         backend: OrtBackend,
         profile: OrtOptProfile,
         threads: Int = defaultThreadCount(),
         allowFallback: Boolean = false
     ): LoadedTempTextSession {
-        val textFile = pluginManager.getVariantFile(variant, variant.textFileName)
-        val tokFile = pluginManager.getVariantFile(variant, variant.tokenizerFileName)
+        val clip = variant.requireClipConfig()
+        val textFile = pluginManager.getVariantFile(variant, clip.textFileName)
+        val tokFile = pluginManager.getVariantFile(variant, clip.tokenizerFileName)
         require(textFile.exists() && tokFile.exists()) { "Text model or tokenizer missing" }
         val loaded = loadOrtSession(textFile, backend, profile, threads, allowFallback)
         val tok = ClipBpeTokenizer.loadFromFile(tokFile)

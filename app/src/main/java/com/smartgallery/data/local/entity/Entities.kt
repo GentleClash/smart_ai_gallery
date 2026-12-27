@@ -16,6 +16,7 @@ object IndexStatusBitmask {
     const val WD14_TAGGED = 2         // 2 = wd-vit-tagger-v3 character/general tags extracted
     const val FACE_DETECTED = 4       // 4 = YOLOv11n + SCRFD head/face detection completed
     const val FACE_EMBEDDED = 8       // 8 = Dual-Head AdaFace / 2D Crop embedding indexed
+    const val OCR_EXTRACTED = 16      // 16 = PP-OCRv6 text extraction completed (including textless photos)
     const val FULL_INDEXED = CLIP_EMBEDDED or WD14_TAGGED or FACE_DETECTED or FACE_EMBEDDED
 }
 

@@ -126,8 +126,9 @@ class DevVerificationRunner(
             "Battery ${thermal.batteryPercent}% ${String.format(Locale.US, "%.1f°C", thermal.tempC)}"
     }
 
-    suspend fun runCoreChecks(variant: AiModelVariant): DevVerificationReport =
+    suspend fun runCoreChecks(variant: PluginVariant): DevVerificationReport =
         withContext(Dispatchers.IO) {
+            val clip = variant.requireClipConfig()
             val results = mutableListOf<VerificationItemResult>()
 
             // 1. Download integrity + SHA-256 + exact byte sizes
@@ -196,7 +197,7 @@ class DevVerificationRunner(
             }
 
             // 5. CLIP BPE tokenizer edge cases (PAD=0 for OpenCLIP argmax EOS pooling)
-            val tokFile = pluginManager.getVariantFile(variant, variant.tokenizerFileName)
+            val tokFile = pluginManager.getVariantFile(variant, clip.tokenizerFileName)
             val tokResult = runCatching {
                 val tok = ClipBpeTokenizer.loadFromFile(tokFile)
                 val emptyIds = tok.tokenize("")
@@ -317,7 +318,7 @@ class DevVerificationRunner(
      * load time, inference latency, and cosine similarity vs (Default CPU, BASIC_OPT).
      */
     suspend fun runCpuVsXnnpackBenchmark(
-        variant: AiModelVariant,
+        variant: PluginVariant,
         folderName: String? = null
     ): BackendBenchmarkResult = withContext(Dispatchers.IO) {
         try {
@@ -472,7 +473,7 @@ class DevVerificationRunner(
      * Delegates to production [SemanticSearchEngine] so dev checks exercise the exact search path.
      */
     suspend fun semanticSearch(
-        variant: AiModelVariant,
+        variant: PluginVariant,
         query: String,
         backend: OrtBackend,
         optProfile: OrtOptProfile,
