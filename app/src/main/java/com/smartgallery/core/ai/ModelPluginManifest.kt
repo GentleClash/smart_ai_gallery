@@ -321,9 +321,9 @@ object AiPluginRegistry {
             recFileName = "rec.onnx",
             recConfigFileName = "rec_inference.yml",
             // Locked strictly to DEFAULT_CPU (XNNPACK crashes on PP-OCRv6/v5 on-device).
-            // BASIC_OPT until ALL_OPT vs BASIC_OPT vs NO_OPT benchmark confirms winner.
+            // On-device benchmark (Xiaomi 2511FPC34I): ALL_OPT 974ms (ΔRAM 22.8MB) vs BASIC_OPT 993ms (22.9MB) vs NO_OPT 2125ms (22.7MB), exact parity.
             fixedBackend = OrtBackend.DEFAULT_CPU,
-            fixedOptProfile = OrtOptProfile.BASIC_OPT,
+            fixedOptProfile = OrtOptProfile.ALL_OPT,
             scriptCoverage = "English, digits, symbols & Latin"
         )
     )

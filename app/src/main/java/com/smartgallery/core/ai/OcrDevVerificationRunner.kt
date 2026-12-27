@@ -236,7 +236,7 @@ class OcrDevVerificationRunner(
             dao.getRecentPublicImages(maxSamples)
         }
 
-        // 6. Open locked DEFAULT_CPU + BASIC_OPT baseline for vocab check, orientation A/B, and sample decodes
+        // 6. Open locked DEFAULT_CPU + fixedOptProfile baseline for vocab check, orientation A/B, and sample decodes
         val loadBefore = nativeHeapMb()
         runCatching {
             openEngine(variant, cfg.fixedOptProfile, allowFallback = true).use { engine ->

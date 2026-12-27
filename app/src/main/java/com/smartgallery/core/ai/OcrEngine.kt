@@ -1184,7 +1184,7 @@ class OcrEngine private constructor(
             clsYmlFile: File?,
             recOnnxFile: File,
             recYmlFile: File,
-            preferredOptProfile: OrtOptProfile = OrtOptProfile.BASIC_OPT,
+            preferredOptProfile: OrtOptProfile = OrtOptProfile.ALL_OPT,
             threads: Int = min(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
             allowFallback: Boolean = true
         ): OcrEngine {
