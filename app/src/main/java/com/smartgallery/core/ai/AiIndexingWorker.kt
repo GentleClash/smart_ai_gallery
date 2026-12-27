@@ -2,7 +2,6 @@ package com.smartgallery.core.ai
 
 import android.app.ActivityManager
 import android.content.Context
-import android.os.Debug
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -221,8 +220,8 @@ class AiIndexingWorker(
                     totalPublicImages = totalPublic,
                     skippedCount = skippedTotal,
                     batteryTempC = initialThermal.tempC,
-                    nativeHeapMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f),
-                    peakNativeHeapMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f),
+                    nativeHeapMb = nativeHeapMb(),
+                    peakNativeHeapMb = nativeHeapMb(),
                     lastBackendUsed = loaded.backend.label,
                     lastOptProfileUsed = loaded.actualProfile.label,
                     message = if (BuildConfig.IS_DEV_BUILD) {
@@ -243,7 +242,7 @@ class AiIndexingWorker(
             var processedCount = 0
             var decodeMsSum = 0L
             var inferMsSum = 0L
-            var peakNativeMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
+            var peakNativeMb = nativeHeapMb()
             val pendingBatch = ArrayList<MediaEmbeddingEntity>(DB_BATCH_SIZE)
 
             outer@ while (!isStopped && processedCount < maxImages) {
@@ -391,7 +390,7 @@ class AiIndexingWorker(
                             dao.commitEmbeddingsBatch(pendingBatch.toList(), variant.indexBitmaskFlag)
                             pendingBatch.clear()
 
-                            val nowHeapMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
+                            val nowHeapMb = nativeHeapMb()
                             if (nowHeapMb > peakNativeMb) peakNativeMb = nowHeapMb
                             val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
                             val thermalNow = ThermalMonitor.readSnapshot(applicationContext)
@@ -458,7 +457,7 @@ class AiIndexingWorker(
                 pendingBatch.clear()
             }
 
-            val endHeapMb = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
+            val endHeapMb = nativeHeapMb()
             if (endHeapMb > peakNativeMb) peakNativeMb = endHeapMb
             val elapsedSec = ((System.nanoTime() - startNs) / 1_000_000_000.0).coerceAtLeast(0.001)
             val thermalEnd = ThermalMonitor.readSnapshot(applicationContext)

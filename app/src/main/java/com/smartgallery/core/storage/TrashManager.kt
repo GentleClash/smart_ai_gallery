@@ -33,15 +33,7 @@ class TrashManager(
     @Suppress("DEPRECATION")
     fun getOrCreateTrashDirectory(): File {
         val baseDir = context.externalMediaDirs.firstOrNull() ?: context.filesDir
-        val trashDir = File(baseDir, ".trash/.nomedia")
-        if (!trashDir.exists()) {
-            trashDir.mkdirs()
-        }
-        val sentinel = File(trashDir, ".nomedia")
-        if (!sentinel.exists()) {
-            runCatching { sentinel.createNewFile() }
-        }
-        return trashDir
+        return ensureNoMediaDir(File(baseDir, ".trash/.nomedia"))
     }
 
     suspend fun moveToTrash(fileHashes: List<String>): TrashOperationResult =
@@ -177,7 +169,7 @@ class TrashManager(
                 }
 
                 val restoredFolder = if (media.isPrivate == 1) {
-                    "Vault (.nomedia)"
+                    StorageConstants.VAULT_FOLDER_NAME
                 } else {
                     targetFile.parentFile?.name ?: media.folderName
                 }

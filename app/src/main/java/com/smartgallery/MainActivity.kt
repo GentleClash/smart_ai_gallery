@@ -2121,7 +2121,7 @@ fun SmartGalleryApp(
 
     if (showBatchMoveSheet) {
         val realDestinations = folders.map { it.folderName }
-            .filter { it != uiState.selectedFolder && it != "Vault (.nomedia)" }
+            .filter { it != uiState.selectedFolder && it != com.smartgallery.core.storage.StorageConstants.VAULT_FOLDER_NAME }
         val count = uiState.selectedHashes.size
         AlbumPickerSheet(
             title = "Move $count item${if (count == 1) "" else "s"} to album",
@@ -2136,7 +2136,7 @@ fun SmartGalleryApp(
 
     if (showBatchCopySheet) {
         val realDestinations = folders.map { it.folderName }
-            .filter { it != "Vault (.nomedia)" }
+            .filter { it != com.smartgallery.core.storage.StorageConstants.VAULT_FOLDER_NAME }
         val count = uiState.selectedHashes.size
         AlbumPickerSheet(
             title = "Copy $count item${if (count == 1) "" else "s"} to album",
@@ -2287,7 +2287,7 @@ fun SmartGalleryApp(
 
     if (showAlbumMoveSheet && uiState.selectedFolders.isNotEmpty()) {
         val realDestinations = folders.map { it.folderName }
-            .filter { it !in uiState.selectedFolders && it != "Vault (.nomedia)" }
+            .filter { it !in uiState.selectedFolders && it != com.smartgallery.core.storage.StorageConstants.VAULT_FOLDER_NAME }
         val albumCount = uiState.selectedFolders.size
         AlbumPickerSheet(
             title = "Move items from $albumCount album${if (albumCount == 1) "" else "s"} to",
@@ -2335,7 +2335,7 @@ fun SmartGalleryApp(
 
     if (showAlbumCopySheet && uiState.selectedFolders.isNotEmpty()) {
         val realDestinations = folders.map { it.folderName }
-            .filter { it != "Vault (.nomedia)" }
+            .filter { it != com.smartgallery.core.storage.StorageConstants.VAULT_FOLDER_NAME }
         val albumCount = uiState.selectedFolders.size
         AlbumPickerSheet(
             title = "Copy items from $albumCount album${if (albumCount == 1) "" else "s"} to",

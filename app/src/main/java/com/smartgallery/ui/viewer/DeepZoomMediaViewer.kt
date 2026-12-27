@@ -694,7 +694,7 @@ fun DeepZoomMediaViewer(
     // Real Album Picker Sheet for Move / Copy (searchable, case-insensitive sort)
     folderPickerMode?.let { mode ->
         val realDestinations = availableFolders
-            .filter { it != media.folderName && it != "Vault (.nomedia)" }
+            .filter { it != media.folderName && it != com.smartgallery.core.storage.StorageConstants.VAULT_FOLDER_NAME }
 
         com.smartgallery.ui.components.AlbumPickerSheet(
             title = if (mode == FolderPickerMode.MOVE) "Move to album" else "Copy to album",

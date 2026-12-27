@@ -89,15 +89,6 @@ class ModelPluginManager(context: Context) {
         return plugin.variants.firstOrNull { isVariantInstalledQuick(it) }
     }
 
-    fun getTotalInstalledBytes(): Long {
-        if (!pluginsRootDir.exists()) return 0L
-        var sum = 0L
-        pluginsRootDir.walkTopDown().forEach { f ->
-            if (f.isFile) sum += f.length()
-        }
-        return sum
-    }
-
     fun getVariantDiskBytes(variant: AiModelVariant): Long {
         val dir = getVariantDir(variant)
         if (!dir.exists()) return 0L

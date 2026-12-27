@@ -102,10 +102,6 @@ class MobileClipRuntime(private val pluginManager: ModelPluginManager) {
     private var loadedTextOptProfile: OrtOptProfile? = null
 
     fun isTextSessionLoaded(): Boolean = synchronized(textLock) { textSession != null }
-    fun loadedTextInfo(): String? = synchronized(textLock) {
-        val id = loadedTextModelId ?: return null
-        return "$id • ${loadedTextBackend?.label ?: "?"} • ${loadedTextOptProfile?.label ?: "?"}"
-    }
 
     fun defaultThreadCount(): Int = min(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1))
 

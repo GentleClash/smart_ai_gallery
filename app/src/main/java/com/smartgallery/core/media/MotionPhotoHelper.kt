@@ -143,14 +143,6 @@ object MotionPhotoHelper {
     }
 
     /**
-     * Resolves the byte offset from the start of [file] where the embedded MP4 begins,
-     * or null if no valid embedded video payload is detected.
-     */
-    fun findEmbeddedVideoStartOffset(file: File): Long? {
-        return findEmbeddedVideoRange(file)?.first
-    }
-
-    /**
      * Resolves the exact `[startOffset, endOffset)` byte range of the embedded MP4 payload.
      */
     fun findEmbeddedVideoRange(file: File): LongRange? {

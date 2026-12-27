@@ -33,15 +33,6 @@ class VaultAuthManager(private val context: Context) {
         prefs[KEY_PIN_HASH] != null
     }
 
-    fun canUseBiometrics(): Boolean {
-        val biometricManager = BiometricManager.from(context)
-        val result = biometricManager.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK
-        )
-        return result == BiometricManager.BIOMETRIC_SUCCESS
-    }
-
     fun promptBiometricUnlock(
         activity: FragmentActivity,
         onSuccess: () -> Unit,

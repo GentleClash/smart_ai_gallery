@@ -3,7 +3,6 @@ package com.smartgallery.core.ai
 import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
-import android.os.Debug
 import com.smartgallery.BuildConfig
 import com.smartgallery.data.local.dao.GalleryDao
 import com.smartgallery.data.local.entity.MediaFileEntity
@@ -528,7 +527,6 @@ class DevVerificationRunner(
         }
     }
 
-    private fun nativeHeapMb(): Float = Debug.getNativeHeapAllocatedSize() / (1024f * 1024f)
     private fun fmtMb(mb: Float): String = String.format(Locale.US, "%.1fMB", mb)
     private fun fmt4(v: Float): String = String.format(Locale.US, "%.4f", v)
 }

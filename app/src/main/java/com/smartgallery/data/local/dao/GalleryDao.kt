@@ -5,6 +5,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import com.smartgallery.core.storage.StorageConstants
 import com.smartgallery.data.local.entity.ClusterConstraintEntity
 import com.smartgallery.data.local.entity.DetectedFaceEntity
 import com.smartgallery.data.local.entity.FolderSummary
@@ -328,7 +329,7 @@ interface GalleryDao {
             media_store_id = NULL,
             original_folder_path = file_path,
             file_path = :vaultFilePath,
-            folder_name = 'Vault (.nomedia)'
+            folder_name = '${StorageConstants.VAULT_FOLDER_NAME}'
         WHERE file_hash = :fileHash
         """
     )
@@ -358,12 +359,6 @@ interface GalleryDao {
 
     @Query("SELECT * FROM media_files WHERE file_hash = :fileHash LIMIT 1")
     suspend fun getMediaByHash(fileHash: String): MediaFileEntity?
-
-    @Query("SELECT * FROM media_files WHERE file_path = :filePath LIMIT 1")
-    suspend fun getMediaByPath(filePath: String): MediaFileEntity?
-
-    @Query("SELECT * FROM media_files WHERE content_hash = :contentHash OR file_hash = :contentHash")
-    suspend fun getMediaByContentHash(contentHash: String): List<MediaFileEntity>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMediaIgnore(media: MediaFileEntity): Long
@@ -410,9 +405,6 @@ interface GalleryDao {
     @Query("SELECT * FROM detected_faces WHERE file_hash = :fileHash")
     suspend fun getFacesForFile(fileHash: String): List<DetectedFaceEntity>
 
-    @Query("SELECT COUNT(*) FROM media_files")
-    suspend fun getTotalMediaCount(): Int
-
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTags(tags: List<MediaTagEntity>)
 
@@ -439,23 +431,12 @@ interface GalleryDao {
 
     @Query(
         """
-        SELECT COUNT(*) FROM media_files
-        WHERE is_private = 0 AND is_trashed = 0 AND mime_type LIKE 'image/%' AND folder_name = :folderName
-        """
-    )
-    suspend fun getPublicImageCountInFolder(folderName: String): Int
-
-    @Query(
-        """
         SELECT COUNT(*) FROM media_embeddings e
         INNER JOIN media_files m ON m.file_hash = e.file_hash
         WHERE e.model_id = :modelId AND m.is_private = 0 AND m.is_trashed = 0
         """
     )
     suspend fun getEmbeddedCountForModel(modelId: String): Int
-
-    @Query("SELECT COUNT(*) FROM media_embeddings WHERE model_id = :modelId")
-    suspend fun getTotalEmbeddedRowsForModel(modelId: String): Int
 
     @Query("SELECT COUNT(*) FROM media_indexing_failures WHERE model_id = :modelId")
     suspend fun getFailureCountForModel(modelId: String): Int
@@ -692,9 +673,6 @@ interface GalleryDao {
 
     @Query("SELECT * FROM media_files WHERE file_hash IN (:fileHashes) AND is_private = 0 AND is_trashed = 0")
     suspend fun getPublicMediaByHashes(fileHashes: List<String>): List<MediaFileEntity>
-
-    @Query("SELECT COALESCE(SUM(LENGTH(embedding_blob)), 0) FROM media_embeddings")
-    suspend fun getTotalEmbeddingsBytes(): Long
 }
 
 data class MediaForIndexingRow(

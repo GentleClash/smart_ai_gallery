@@ -1182,15 +1182,7 @@ class GalleryRepository(
     @Suppress("DEPRECATION")
     fun getOrCreateVaultDirectory(): File {
         val baseDir = context.externalMediaDirs.firstOrNull() ?: context.filesDir
-        val vaultDir = File(baseDir, "vault/.nomedia")
-        if (!vaultDir.exists()) {
-            vaultDir.mkdirs()
-        }
-        val noMediaSentinel = File(vaultDir, ".nomedia")
-        if (!noMediaSentinel.exists()) {
-            runCatching { noMediaSentinel.createNewFile() }
-        }
-        return vaultDir
+        return com.smartgallery.core.storage.ensureNoMediaDir(File(baseDir, "vault/.nomedia"))
     }
 
     suspend fun moveMediaToVault(fileHashes: List<String>): TrashOperationResult =

@@ -95,6 +95,4 @@ class SmartGalleryApplication : Application(), SingletonImageLoader.Factory {
     fun resumeThumbnails() {
         thumbnailsPaused = false
     }
-
-    fun areThumbnailsPaused(): Boolean = thumbnailsPaused
 }
