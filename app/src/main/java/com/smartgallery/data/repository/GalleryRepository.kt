@@ -754,15 +754,7 @@ class GalleryRepository(
                 val targetDir = File(parentRoot, targetFolderName).apply { mkdirs() }
                 val destFile = File(targetDir, srcFile.name)
                 if (destFile.absolutePath == srcFile.absolutePath) return@withContext true
-                val moved = runCatching {
-                    srcFile.renameTo(destFile) || run {
-                        srcFile.copyTo(destFile, overwrite = true)
-                        val deleted = srcFile.delete()
-                        if (!deleted) destFile.delete()
-                        deleted
-                    }
-                }.getOrDefault(false)
-                if (!moved) return@withContext false
+                if (!com.smartgallery.core.storage.moveFileSafely(srcFile, destFile)) return@withContext false
 
                 if (media.isPrivate == 0) {
                     if (scanPathsCollector != null) {
@@ -1204,15 +1196,7 @@ class GalleryRepository(
                 val targetVaultFile = File(vaultDir, vaultFileName)
 
                 val finalVaultPath = if (srcFile.exists()) {
-                    val moved = runCatching {
-                        srcFile.renameTo(targetVaultFile) || run {
-                            srcFile.copyTo(targetVaultFile, overwrite = true)
-                            val deleted = srcFile.delete()
-                            if (!deleted) targetVaultFile.delete()
-                            deleted
-                        }
-                    }.getOrDefault(false)
-                    if (!moved) {
+                    if (!com.smartgallery.core.storage.moveFileSafely(srcFile, targetVaultFile)) {
                         permissionDenied = true
                         continue
                     }
@@ -1270,16 +1254,7 @@ class GalleryRepository(
 
                 if (vaultFile.exists()) {
                     restoredFile.parentFile?.mkdirs()
-                    val restored = runCatching {
-                        vaultFile.renameTo(restoredFile) || run {
-                            vaultFile.copyTo(restoredFile, overwrite = true)
-                            val deleted = vaultFile.delete()
-                            if (!deleted) restoredFile.delete()
-                            deleted
-                        }
-                    }.getOrDefault(false)
-
-                    if (!restored) {
+                    if (!com.smartgallery.core.storage.moveFileSafely(vaultFile, restoredFile)) {
                         permissionDenied = true
                         continue
                     }

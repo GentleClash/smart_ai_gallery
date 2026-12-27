@@ -59,22 +59,7 @@ class TrashManager(
 
                 var mediaStoreRemoved = false
                 val finalTrashPath = if (srcFile.exists()) {
-                    val moved = runCatching {
-                        srcFile.renameTo(targetTrashFile) || run {
-                            srcFile.copyTo(targetTrashFile, overwrite = true)
-                            val deleted = srcFile.delete()
-                            if (!deleted) {
-                                // Clean up partial copy to avoid duplicating the user's file
-                                targetTrashFile.delete()
-                            }
-                            deleted
-                        }
-                    }.getOrElse {
-                        permissionDenied = true
-                        false
-                    }
-
-                    if (!moved) {
+                    if (!moveFileSafely(srcFile, targetTrashFile)) {
                         // Do NOT pseudo-delete in DB if the file is still sitting in its original folder
                         permissionDenied = true
                         continue
@@ -150,16 +135,7 @@ class TrashManager(
                         continue
                     }
                     targetFile.parentFile?.mkdirs()
-                    val restored = runCatching {
-                        currentFile.renameTo(targetFile) || run {
-                            currentFile.copyTo(targetFile, overwrite = true)
-                            val deleted = currentFile.delete()
-                            if (!deleted) targetFile.delete()
-                            deleted
-                        }
-                    }.getOrDefault(false)
-
-                    if (!restored) {
+                    if (!moveFileSafely(currentFile, targetFile)) {
                         permissionDenied = true
                         continue
                     }
