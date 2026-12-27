@@ -928,9 +928,12 @@ class OcrEngine private constructor(
         const val CLS_FLIP_THRESHOLD = 0.85f
         const val DEFAULT_DROP_SCORE = 0.5f
 
+        // Locked to DEFAULT_CPU (same rule as MobileCLIP2 vision encoder): XNNPACK degrades PP-OCRv6 on-device
+        val LOCKED_BACKEND: OrtBackend = OrtBackend.DEFAULT_CPU
+
         /**
-         * Opens det, cls, and rec ONNX sessions plus their YAML configs with the requested backend
-         * and optimization profile (optional NO_OPT fallback for low-RAM devices).
+         * Opens det, cls, and rec ONNX sessions plus their YAML configs locked to [LOCKED_BACKEND]
+         * (`DEFAULT_CPU`) with the requested optimization profile (optional NO_OPT fallback for low-RAM devices).
          */
         fun open(
             detOnnxFile: File,
@@ -939,7 +942,6 @@ class OcrEngine private constructor(
             clsYmlFile: File?,
             recOnnxFile: File,
             recYmlFile: File,
-            backend: OrtBackend = OrtBackend.DEFAULT_CPU,
             preferredOptProfile: OrtOptProfile = OrtOptProfile.NO_OPT_NO_ARENA,
             threads: Int = min(4, Runtime.getRuntime().availableProcessors().coerceAtLeast(1)),
             allowFallback: Boolean = true
@@ -955,14 +957,14 @@ class OcrEngine private constructor(
 
             fun loadSingle(file: File): Pair<OrtSession.SessionOptions, OrtSession> {
                 return try {
-                    val opts = buildSessionOptions(backend, usedProfile, threads)
+                    val opts = buildSessionOptions(usedProfile, threads)
                     val sess = env.createSession(file.absolutePath, opts)
                     opts to sess
                 } catch (err: Throwable) {
                     if (!allowFallback || usedProfile == OrtOptProfile.NO_OPT_NO_ARENA) throw err
                     usedProfile = OrtOptProfile.NO_OPT_NO_ARENA
                     fallbackUsed = true
-                    val opts = buildSessionOptions(backend, usedProfile, threads)
+                    val opts = buildSessionOptions(usedProfile, threads)
                     val sess = env.createSession(file.absolutePath, opts)
                     opts to sess
                 }
@@ -1001,7 +1003,7 @@ class OcrEngine private constructor(
                     ctcVocab = vocab,
                     recOutputClasses = recClasses,
                     actualProfile = usedProfile,
-                    backend = backend,
+                    backend = LOCKED_BACKEND,
                     loadMs = (System.nanoTime() - t0) / 1_000_000L,
                     fallbackUsed = fallbackUsed
                 )
@@ -1017,7 +1019,6 @@ class OcrEngine private constructor(
         }
 
         private fun buildSessionOptions(
-            backend: OrtBackend,
             profile: OrtOptProfile,
             threads: Int
         ): OrtSession.SessionOptions {
@@ -1036,18 +1037,8 @@ class OcrEngine private constructor(
                         setMemoryPatternOptimization(false)
                     }
                 }
-                when (backend) {
-                    OrtBackend.DEFAULT_CPU -> {
-                        setIntraOpNumThreads(safeThreads)
-                        setInterOpNumThreads(1)
-                    }
-                    OrtBackend.XNNPACK -> {
-                        addConfigEntry("session.intra_op.allow_spinning", "0")
-                        setIntraOpNumThreads(1)
-                        setInterOpNumThreads(1)
-                        addXnnpack(mapOf("intra_op_num_threads" to safeThreads.toString()))
-                    }
-                }
+                setIntraOpNumThreads(safeThreads)
+                setInterOpNumThreads(1)
             }
         }
 

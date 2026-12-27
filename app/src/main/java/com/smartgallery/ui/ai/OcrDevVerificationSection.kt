@@ -201,7 +201,7 @@ internal fun OcrDevVerificationSection(
             }
 
             Text(
-                text = "Uses test album above (${selectedTestFolder ?: "All photos"}, up to 5 samples) + synthetic 0°/180°/90° A/B + 2×2 backend matrix.",
+                text = "Uses test album above (${selectedTestFolder ?: "All photos"}, up to 5 samples) + synthetic 0°/180°/90° A/B + DEFAULT_CPU (NO_OPT vs. BASIC_OPT).",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

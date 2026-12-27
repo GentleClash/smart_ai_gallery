@@ -118,7 +118,7 @@ data class OcrDevVerificationReport(
         }
         if (benchRows.isNotEmpty()) {
             appendLine()
-            appendLine("### Backend Matrix (2 backends × 2 opt profiles)")
+            appendLine("### Optimization Profile Matrix (DEFAULT_CPU: NO_OPT vs. BASIC_OPT)")
             benchRows.forEach { r ->
                 val name = "${r.backend.label} / ${r.optProfile.label}"
                 if (r.error != null) {
@@ -404,7 +404,7 @@ class OcrDevVerificationRunner(
             "Battery ${thermal.batteryPercent}% ${String.format(Locale.US, "%.1f°C", thermal.tempC)}"
     }
 
-    private fun openEngine(backend: OrtBackend, profile: OrtOptProfile, allowFallback: Boolean = false): OcrEngine =
+    private fun openEngine(profile: OrtOptProfile, allowFallback: Boolean = false): OcrEngine =
         OcrEngine.open(
             detOnnxFile = OcrDevModelStore.file(context, "det.onnx"),
             detYmlFile = OcrDevModelStore.file(context, "det_inference.yml"),
@@ -412,7 +412,6 @@ class OcrDevVerificationRunner(
             clsYmlFile = OcrDevModelStore.file(context, "cls_inference.yml"),
             recOnnxFile = OcrDevModelStore.file(context, "rec.onnx"),
             recYmlFile = OcrDevModelStore.file(context, "rec_inference.yml"),
-            backend = backend,
             preferredOptProfile = profile,
             allowFallback = allowFallback
         )
@@ -420,7 +419,7 @@ class OcrDevVerificationRunner(
     /**
      * Runs Step 1 verification: integrity, YAML parsing, CTC vocab alignment against `rec.onnx`,
      * synthetic long-screenshot overlap deduplication, orientation classifier A/B on synthetic
-     * 0°/180°/90° real-rendered text, 4-config backend matrix, and sample gallery decodes.
+     * 0°/180°/90° real-rendered text, 2-config DEFAULT_CPU profile matrix, and sample gallery decodes.
      */
     suspend fun runFullVerification(
         folderName: String? = null,
@@ -484,7 +483,7 @@ class OcrDevVerificationRunner(
         // 5. Open baseline (DEFAULT_CPU / NO_OPT) to check CTC vocab alignment + orientation A/B + sample decodes
         val loadBefore = nativeHeapMb()
         runCatching {
-            openEngine(OrtBackend.DEFAULT_CPU, OrtOptProfile.NO_OPT_NO_ARENA, allowFallback = true).use { engine ->
+            openEngine(OrtOptProfile.NO_OPT_NO_ARENA, allowFallback = true).use { engine ->
                 val loadAfter = nativeHeapMb()
                 val vocabOk = engine.ctcVocab.firstOrNull() == "" &&
                     engine.ctcVocab.lastOrNull() == " " &&
@@ -551,23 +550,21 @@ class OcrDevVerificationRunner(
             )
         }
 
-        // 6. 2×2 backend/opt matrix on the first sample (or synthetic text image if no gallery photos)
+        // 6. DEFAULT_CPU optimization profile matrix (NO_OPT vs. BASIC_OPT) on first sample
         val matrixSample = samples.firstOrNull()
         val matrixFallbackBmp = if (matrixSample == null) {
             renderTestTextBitmap(listOf("Smart AI Gallery 2026", "Receipt Total: \$42.50", "日本語テスト 中文测试"))
         } else null
         try {
-            val combos = listOf(
-                OrtBackend.DEFAULT_CPU to OrtOptProfile.NO_OPT_NO_ARENA,
-                OrtBackend.DEFAULT_CPU to OrtOptProfile.BASIC_OPT,
-                OrtBackend.XNNPACK to OrtOptProfile.NO_OPT_NO_ARENA,
-                OrtBackend.XNNPACK to OrtOptProfile.BASIC_OPT
+            val profiles = listOf(
+                OrtOptProfile.NO_OPT_NO_ARENA,
+                OrtOptProfile.BASIC_OPT
             )
             var baselineText: String? = null
-            for ((backend, profile) in combos) {
+            for (profile in profiles) {
                 val beforeMb = nativeHeapMb()
                 val row = runCatching {
-                    openEngine(backend, profile, allowFallback = false).use { eng ->
+                    openEngine(profile, allowFallback = false).use { eng ->
                         val deltaMb = (nativeHeapMb() - beforeMb).coerceAtLeast(0f)
                         val res = if (matrixSample != null) {
                             eng.extractTextFromFile(matrixSample.filePath, useAngleClassifier = true, fallbackExifOrientation = matrixSample.exifOrientation)
@@ -577,7 +574,7 @@ class OcrDevVerificationRunner(
                         }
                         if (baselineText == null) baselineText = res.fullText
                         OcrBenchRow(
-                            backend = backend,
+                            backend = eng.backend,
                             optProfile = eng.actualProfile,
                             loadMs = eng.loadMs,
                             nativeDeltaMb = deltaMb,
@@ -593,7 +590,7 @@ class OcrDevVerificationRunner(
                     }
                 }.getOrElse { err ->
                     OcrBenchRow(
-                        backend = backend,
+                        backend = OcrEngine.LOCKED_BACKEND,
                         optProfile = profile,
                         error = err.message ?: err.javaClass.simpleName
                     )
