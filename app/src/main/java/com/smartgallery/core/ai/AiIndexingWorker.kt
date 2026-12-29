@@ -15,7 +15,6 @@ import com.smartgallery.SmartGalleryApplication
 import com.smartgallery.core.settings.AppPreferences
 import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.dao.GalleryDao
-import com.smartgallery.data.local.dao.MediaForIndexingRow
 import com.smartgallery.data.local.entity.MediaEmbeddingEntity
 import com.smartgallery.data.local.entity.MediaOcrEntity
 import kotlinx.coroutines.flow.MutableStateFlow

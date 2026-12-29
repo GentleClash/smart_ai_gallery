@@ -28,7 +28,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.smartgallery.BuildConfig
-import com.smartgallery.core.ai.AiPluginRegistry
 import com.smartgallery.core.storage.StorageConstants
 import com.smartgallery.core.update.AppUpdateInfo
 import com.smartgallery.data.local.entity.FolderSummary

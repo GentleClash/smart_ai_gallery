@@ -134,7 +134,7 @@ class UnifiedSearchCoordinator(
         allowedHashes: Set<String>? = null,
         runSemantic: Boolean = true,
         semanticTopK: Int = 24,
-        semanticMinScore: Float = 0.18f
+        semanticMinScore: Float = 0.20f
     ): UnifiedSearchResult = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext UnifiedSearchResult()
@@ -239,7 +239,7 @@ class UnifiedSearchCoordinator(
         folderName: String? = null,
         ignoredFolders: Set<String> = emptySet(),
         maxHits: Int = SemanticSearchEngine.DEFAULT_MAX_HITS,
-        minScore: Float = 0.18f
+        minScore: Float = 0.20f
     ): Pair<List<RankedSemanticHit>, String?> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.length < 2 || !pluginManager.isVariantInstalledQuick(clipVariant)) {

@@ -341,7 +341,7 @@ fun GallerySearchOverlayHost(
             clipOptProfile = opt,
             ignoredFolders = uiState.ignoredFolders,
             maxHits = SemanticSearchEngine.DEFAULT_MAX_HITS,
-            minScore = 0.18f
+            minScore = 0.20f
         )
         if (gen != semanticQueryGeneration) return@LaunchedEffect
         val firstEnd = minOf(INITIAL_SEMANTIC_PAGE, ranked.size)
@@ -422,7 +422,7 @@ fun GallerySearchOverlayHost(
                 "AI search ($label): $visibleRankedCount match(es), top $topScore"
             }
             label != null && BuildConfig.IS_DEV_BUILD ->
-                "AI search ($label): 0 matches ≥ 0.18"
+                "AI search ($label): 0 matches ≥ 0.20"
             visibleRankedCount > 0 ->
                 "Smart search: $visibleRankedCount match(es)"
             else -> null

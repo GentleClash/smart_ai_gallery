@@ -1,6 +1,5 @@
 package com.smartgallery.core.ai
 
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import com.smartgallery.BuildConfig

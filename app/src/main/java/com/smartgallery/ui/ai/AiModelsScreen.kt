@@ -70,7 +70,6 @@ import com.smartgallery.core.ai.ThermalMonitor
 import com.smartgallery.core.storage.StorageProfiler
 import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.entity.IndexingFailureEntity
-import com.smartgallery.ui.components.AlbumPickerSheet
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
