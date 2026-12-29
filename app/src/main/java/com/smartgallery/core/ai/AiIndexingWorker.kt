@@ -11,6 +11,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import com.smartgallery.BuildConfig
+import com.smartgallery.SmartGalleryApplication
 import com.smartgallery.core.settings.AppPreferences
 import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.dao.GalleryDao
@@ -23,8 +24,10 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class AiIndexJobPhase {
     IDLE,
@@ -92,15 +95,6 @@ class AiIndexingWorker(
             ?.filter { it.isNotBlank() }
             ?.distinct()
             .orEmpty()
-        val targetHashes = if (isMicroBatch) {
-            drainPendingAutoDeltaHashes(applicationContext, rawTargetHashes)
-        } else {
-            rawTargetHashes
-        }
-        // Safety guard: auto-delta micro-batches must never fall back to scanning the old backlog
-        if (isMicroBatch && targetHashes.isEmpty()) {
-            return Result.success()
-        }
 
         // Prevent two WorkManager jobs from ever loading ONNX sessions concurrently
         if (!runMutex.tryLock()) {
@@ -108,6 +102,33 @@ class AiIndexingWorker(
         }
 
         try {
+            // Never load Vision/OCR while Search is active (and avoid draining pending auto-delta hashes)
+            if (isSearchActive.get()) {
+                return if (isManual) Result.success() else Result.retry()
+            }
+
+            val targetHashes = if (isMicroBatch) {
+                drainPendingAutoDeltaHashes(applicationContext, rawTargetHashes)
+            } else {
+                rawTargetHashes
+            }
+            // Safety guard: auto-delta micro-batches must never fall back to scanning the old backlog
+            if (isMicroBatch && targetHashes.isEmpty()) {
+                return Result.success()
+            }
+
+            if (isManual) {
+                activeManualRun = ManualRunParams(
+                    modelId = requestedModelId,
+                    maxImages = maxImages,
+                    folderName = targetFolderName,
+                    targetHashes = rawTargetHashes.takeIf { it.isNotEmpty() }
+                )
+            }
+
+            // Release any leftover cached Text session before opening Vision or OCR
+            (applicationContext as? SmartGalleryApplication)?.mobileClipRuntime?.unloadTextSession()
+
             val prefs = AppPreferences(applicationContext)
             val settings = prefs.settings.first()
             val pluginManager = ModelPluginManager(applicationContext)
@@ -338,6 +359,7 @@ class AiIndexingWorker(
                     }
 
                     BatchRunStatus.CANCELLED -> {
+                        val interruptedBySearch = !isManual && isSearchActive.get()
                         AiIndexingStateHolder.update {
                             it.copy(
                                 phase = AiIndexJobPhase.IDLE,
@@ -347,12 +369,12 @@ class AiIndexingWorker(
                                 totalIndexedForModel = outcome.totalIndexedForModel,
                                 totalPublicImages = totalPublic,
                                 skippedCount = outcome.skippedCount,
-                                message = outcome.message,
+                                message = if (interruptedBySearch) "Paused while searching." else outcome.message,
                                 isMicroBatch = isMicroBatch,
                                 modelProgressMap = progressMap.toMap()
                             )
                         }
-                        return Result.success()
+                        return if (interruptedBySearch) Result.retry() else Result.success()
                     }
 
                     BatchRunStatus.COMPLETED -> {
@@ -409,6 +431,7 @@ class AiIndexingWorker(
 
             return Result.success()
         } finally {
+            if (isManual) activeManualRun = null
             runMutex.unlock()
         }
     }
@@ -615,7 +638,7 @@ class AiIndexingWorker(
             formatSuccessMessage = { processed, indexed, total ->
                 "Indexed $processed photo${if (processed == 1) "" else "s"} ($indexed/$total total)"
             },
-            isStopped = { isStopped },
+            isStopped = { isStopped || isSearchActive.get() },
             onProgress = { AiIndexingStateHolder.set(it) },
             baseProgressMap = baseProgressMap
         )
@@ -773,7 +796,7 @@ class AiIndexingWorker(
             formatSuccessMessage = { processed, indexed, total ->
                 "Scanned text on $processed photo${if (processed == 1) "" else "s"} ($indexed/$total total)"
             },
-            isStopped = { isStopped },
+            isStopped = { isStopped || isSearchActive.get() },
             onProgress = { AiIndexingStateHolder.set(it) },
             baseProgressMap = baseProgressMap
         )
@@ -794,8 +817,29 @@ class AiIndexingWorker(
         private const val AUTO_DELTA_PREFS = "ai_auto_delta_queue"
         private const val KEY_PENDING_HASHES = "pending_hashes"
 
+        data class ManualRunParams(
+            val modelId: String?,
+            val maxImages: Int,
+            val folderName: String?,
+            val targetHashes: List<String>?
+        )
+
+        val isSearchActive: AtomicBoolean = AtomicBoolean(false)
+
+        @Volatile
+        var activeManualRun: ManualRunParams? = null
+            internal set
+
         private val runMutex = Mutex()
         private val autoDeltaLock = Any()
+
+        /**
+         * Suspends until any active indexing worker finishes its current photo, closes its ONNX
+         * sessions in `finally`, and releases [runMutex].
+         */
+        suspend fun awaitWorkerIdle() {
+            runMutex.withLock { }
+        }
 
         private fun drainPendingAutoDeltaHashes(context: Context, inputHashes: List<String>): List<String> =
             synchronized(autoDeltaLock) {
@@ -861,6 +905,12 @@ class AiIndexingWorker(
             targetHashes: List<String>? = null
         ) {
             val cleanedHashes = targetHashes?.asSequence()?.filter { it.isNotBlank() }?.distinct()?.toList()
+            activeManualRun = ManualRunParams(
+                modelId = modelId?.takeIf { it.isNotBlank() },
+                maxImages = cleanedHashes?.size ?: maxImages,
+                folderName = folderName?.takeIf { it.isNotBlank() },
+                targetHashes = cleanedHashes?.takeIf { it.isNotEmpty() }
+            )
             val req = OneTimeWorkRequestBuilder<AiIndexingWorker>()
                 .setInputData(
                     workDataOf(
@@ -936,6 +986,7 @@ class AiIndexingWorker(
         }
 
         fun cancelAll(context: Context) {
+            activeManualRun = null
             clearPendingAutoDeltaHashes(context)
             val wm = WorkManager.getInstance(context.applicationContext)
             wm.cancelUniqueWork(UNIQUE_MANUAL_WORK)
@@ -943,8 +994,10 @@ class AiIndexingWorker(
             wm.cancelUniqueWork(UNIQUE_IDLE_WORK)
         }
 
-        fun cancelManualOnly(context: Context) {
-            clearPendingAutoDeltaHashes(context)
+        fun cancelManualOnly(context: Context, clearPendingAutoDelta: Boolean = true) {
+            if (clearPendingAutoDelta) {
+                clearPendingAutoDeltaHashes(context)
+            }
             val wm = WorkManager.getInstance(context.applicationContext)
             wm.cancelUniqueWork(UNIQUE_MANUAL_WORK)
             wm.cancelUniqueWork(UNIQUE_AUTO_DELTA_WORK)

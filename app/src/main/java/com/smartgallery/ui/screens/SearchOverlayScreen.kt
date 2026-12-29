@@ -130,6 +130,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -215,6 +216,7 @@ import com.smartgallery.ui.components.LiquidGlassBottomNavPill
 import com.smartgallery.ui.components.LiquidGlassContainer
 import com.smartgallery.ui.components.LiquidGlassStudioDialog
 import com.smartgallery.ui.components.LiquidGlassTopBarPill
+import com.smartgallery.ui.components.MaterialActionBar
 import com.smartgallery.ui.components.PinchZoomMediaGrid
 import com.smartgallery.ui.components.RecentSearchChipsStrip
 import com.smartgallery.ui.components.buildAlbumSelectionActions
@@ -232,6 +234,7 @@ import com.smartgallery.BuildConfig
 import com.smartgallery.ui.components.LibraryRowCard
 import com.smartgallery.ui.components.PermissionRow
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchOverlayScreen(
     query: String,
@@ -242,6 +245,20 @@ fun SearchOverlayScreen(
     matchedFolders: List<FolderSummary>,
     matchedMedia: List<MediaFileEntity>,
     gridColumns: Int,
+    selectedHashes: Set<String> = emptySet(),
+    selectedFolders: Set<String> = emptySet(),
+    mediaSelectionActions: List<BarActionSpec> = emptyList(),
+    albumSelectionActions: List<BarActionSpec> = emptyList(),
+    onMediaSelectionChanged: (Set<String>) -> Unit = {},
+    onFolderSelectionChanged: (Set<String>) -> Unit = {},
+    onToggleFolderSelection: (String) -> Unit = {},
+    onClearSelection: () -> Unit = {},
+    onSelectAll: () -> Unit = {},
+    hasMoreSemantic: Boolean = false,
+    isLoadingMoreSemantic: Boolean = false,
+    semanticLoadedCount: Int = 0,
+    semanticTotalCount: Int = 0,
+    onLoadMoreSemantic: () -> Unit = {},
     statusHint: String? = null,
     textMatchSnippets: Map<String, String> = emptyMap(),
     onQueryChange: (String) -> Unit,
@@ -255,8 +272,32 @@ fun SearchOverlayScreen(
 ) {
     val focusRequester = remember { FocusRequester() }
     val searchGridState = rememberLazyGridState()
+    val albumSelectionMode = isAlbumNameSearch && selectedFolders.isNotEmpty()
+    val mediaSelectionMode = !isAlbumNameSearch && selectedHashes.isNotEmpty()
+    val anySelectionMode = albumSelectionMode || mediaSelectionMode
+
     LaunchedEffect(Unit) {
-        runCatching { focusRequester.requestFocus() }
+        if (!anySelectionMode) {
+            runCatching { focusRequester.requestFocus() }
+        }
+    }
+
+    // Automatically hydrate the next page of ranked CLIP matches when scrolling within ~8 items of the end
+    val shouldLoadMore by remember(hasMoreSemantic, isLoadingMoreSemantic, isAlbumNameSearch) {
+        derivedStateOf {
+            if (isAlbumNameSearch || !hasMoreSemantic || isLoadingMoreSemantic) {
+                return@derivedStateOf false
+            }
+            val info = searchGridState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            total > 0 && lastVisible >= total - 8
+        }
+    }
+    LaunchedEffect(shouldLoadMore, semanticLoadedCount, semanticTotalCount) {
+        if (shouldLoadMore) {
+            onLoadMoreSemantic()
+        }
     }
 
     // Dedicated opaque search screen (plain Material 3 per UiSurfaceConfig.SEARCH_SCREEN)
@@ -268,54 +309,84 @@ fun SearchOverlayScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
-                .navigationBarsPadding()
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onClose) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
-                }
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    placeholder = { Text(placeholder) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(24.dp),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { onSubmitQuery(query) }),
-                    trailingIcon = {
-                        if (query.isNotEmpty()) {
-                            IconButton(onClick = { onQueryChange("") }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear")
-                            }
+            if (anySelectionMode) {
+                TopAppBar(
+                    title = {
+                        Text(
+                            text = if (albumSelectionMode) {
+                                "${selectedFolders.size} album${if (selectedFolders.size == 1) "" else "s"} selected"
+                            } else {
+                                "${selectedHashes.size} selected"
+                            },
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                    },
+                    navigationIcon = {
+                        IconButton(onClick = onClearSelection) {
+                            Icon(Icons.Default.Close, contentDescription = "Clear selection")
                         }
                     },
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 8.dp)
-                        .focusRequester(focusRequester)
-                        .testTag("timeline_search_input")
-                )
-            }
-
-            if (showRecentChips && recentSearches.isNotEmpty()) {
-                RecentSearchChipsStrip(
-                    recentSearches = recentSearches,
-                    onSelectQuery = { keyword ->
-                        onQueryChange(keyword)
-                        onSubmitQuery(keyword)
+                    actions = {
+                        IconButton(onClick = onSelectAll) {
+                            Icon(
+                                Icons.Default.SelectAll,
+                                contentDescription = if (albumSelectionMode) "Select all albums" else "Select all"
+                            )
+                        }
                     },
-                    onRemoveQuery = onRemoveRecent,
-                    onClearAll = onClearRecents,
-                    backdrop = null,
-                    quality = null,
-                    config = LiquidGlassConfig(enabled = false),
-                    modifier = Modifier.padding(bottom = 8.dp)
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconButton(onClick = onClose) {
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Close search")
+                    }
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = onQueryChange,
+                        placeholder = { Text(placeholder) },
+                        singleLine = true,
+                        shape = RoundedCornerShape(24.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { onSubmitQuery(query) }),
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = { onQueryChange("") }) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear")
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                            .focusRequester(focusRequester)
+                            .testTag("timeline_search_input")
+                    )
+                }
+
+                if (showRecentChips && recentSearches.isNotEmpty()) {
+                    RecentSearchChipsStrip(
+                        recentSearches = recentSearches,
+                        onSelectQuery = { keyword ->
+                            onQueryChange(keyword)
+                            onSubmitQuery(keyword)
+                        },
+                        onRemoveQuery = onRemoveRecent,
+                        onClearAll = onClearRecents,
+                        backdrop = null,
+                        quality = null,
+                        config = LiquidGlassConfig(enabled = false),
+                        modifier = Modifier.padding(bottom = 8.dp)
+                    )
+                }
             }
 
             if (!statusHint.isNullOrBlank()) {
@@ -332,68 +403,115 @@ fun SearchOverlayScreen(
             HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.25f))
 
             val trimmed = query.trim()
-            when {
-                trimmed.isEmpty() -> {
-                    Box(
-                        modifier = Modifier.fillMaxSize().padding(32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
-                                imageVector = Icons.Default.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(44.dp)
-                            )
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "No results",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = placeholder,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .then(if (anySelectionMode) Modifier else Modifier.navigationBarsPadding())
+            ) {
+                when {
+                    trimmed.isEmpty() -> {
+                        Box(
+                            modifier = Modifier.fillMaxSize().padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(
+                                    imageVector = Icons.Default.Search,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(44.dp)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "No results",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = placeholder,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
+                    isAlbumNameSearch -> {
+                        AlbumsGrid(
+                            folders = matchedFolders,
+                            gridState = searchGridState,
+                            selectedFolders = selectedFolders,
+                            onFolderClick = { folder ->
+                                if (albumSelectionMode) onToggleFolderSelection(folder.folderName)
+                                else onFolderClick(folder)
+                            },
+                            onFolderLongClick = { onToggleFolderSelection(it.folderName) },
+                            onSelectionChanged = onFolderSelectionChanged,
+                            enableGlideSelect = true,
+                            topContentPadding = 12.dp,
+                            bottomContentPadding = 16.dp,
+                            emptyTitle = "No results",
+                            emptySubtitle = "No album names match \"$trimmed\"."
+                        )
+                    }
+                    else -> {
+                        val showFooter = isLoadingMoreSemantic || (hasMoreSemantic && semanticTotalCount > 0)
+                        PinchZoomMediaGrid(
+                            mediaItems = matchedMedia,
+                            columns = gridColumns,
+                            highlightedFileHash = null,
+                            onColumnsChanged = onColumnsChanged,
+                            onMediaClick = onMediaClick,
+                            gridState = searchGridState,
+                            groupByDate = false,
+                            selectedHashes = selectedHashes,
+                            onSelectionChanged = onMediaSelectionChanged,
+                            textMatchSnippets = textMatchSnippets,
+                            topContentPadding = 4.dp,
+                            bottomContentPadding = 16.dp,
+                            emptyTitle = "No results",
+                            emptySubtitle = "Nothing matches \"$trimmed\".",
+                            footerContent = if (showFooter) {
+                                {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 14.dp, horizontal = 16.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (isLoadingMoreSemantic) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                        }
+                                        Text(
+                                            text = if (isLoadingMoreSemantic) {
+                                                "Loading more matches…"
+                                            } else {
+                                                "Showing $semanticLoadedCount of $semanticTotalCount smart matches"
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            } else {
+                                null
+                            }
+                        )
+                    }
                 }
-                isAlbumNameSearch -> {
-                    AlbumsGrid(
-                        folders = matchedFolders,
-                        gridState = searchGridState,
-                        selectedFolders = emptySet(),
-                        onFolderClick = onFolderClick,
-                        onFolderLongClick = {},
-                        onSelectionChanged = null,
-                        enableGlideSelect = false,
-                        topContentPadding = 12.dp,
-                        bottomContentPadding = 16.dp,
-                        emptyTitle = "No results",
-                        emptySubtitle = "No album names match \"$trimmed\"."
-                    )
-                }
-                else -> {
-                    PinchZoomMediaGrid(
-                        mediaItems = matchedMedia,
-                        columns = gridColumns,
-                        highlightedFileHash = null,
-                        onColumnsChanged = onColumnsChanged,
-                        onMediaClick = onMediaClick,
-                        gridState = searchGridState,
-                        groupByDate = false,
-                        selectedHashes = emptySet(),
-                        onSelectionChanged = null,
-                        textMatchSnippets = textMatchSnippets,
-                        topContentPadding = 4.dp,
-                        bottomContentPadding = 16.dp,
-                        emptyTitle = "No results",
-                        emptySubtitle = "Nothing matches \"$trimmed\"."
-                    )
-                }
+            }
+
+            if (albumSelectionMode) {
+                MaterialActionBar(actions = albumSelectionActions)
+            } else if (mediaSelectionMode) {
+                MaterialActionBar(actions = mediaSelectionActions)
             }
         }
     }

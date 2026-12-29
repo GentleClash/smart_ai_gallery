@@ -131,7 +131,8 @@ fun PinchZoomMediaGrid(
     topContentPadding: androidx.compose.ui.unit.Dp = 0.dp,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     emptyTitle: String = "No photos or videos yet",
-    emptySubtitle: String = "Your media will appear here once storage access is granted."
+    emptySubtitle: String = "Your media will appear here once storage access is granted.",
+    footerContent: (@Composable () -> Unit)? = null
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
@@ -404,6 +405,15 @@ fun PinchZoomMediaGrid(
                                     }
                                 )
                             }
+                        }
+                    }
+                    if (footerContent != null) {
+                        item(
+                            key = "grid_footer",
+                            span = { GridItemSpan(maxLineSpan) },
+                            contentType = "grid_footer"
+                        ) {
+                            footerContent()
                         }
                     }
                 }

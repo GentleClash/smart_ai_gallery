@@ -110,6 +110,9 @@ class GalleryViewModel(
     private val _uiState = MutableStateFlow(GalleryUiState())
     val uiState: StateFlow<GalleryUiState> = _uiState.asStateFlow()
 
+    private val _removedSearchHashes = MutableStateFlow<Set<String>>(emptySet())
+    val removedSearchHashes: StateFlow<Set<String>> = _removedSearchHashes.asStateFlow()
+
     private val pendingPruneHashes = LinkedHashSet<String>()
     private val checkedMissingHashes = HashSet<String>()
     private var pruneBatchJob: Job? = null
@@ -251,10 +254,15 @@ class GalleryViewModel(
     }
 
     fun setSearchActive(active: Boolean) {
+        if (!active) {
+            _removedSearchHashes.value = emptySet()
+        }
         _uiState.update {
             it.copy(
                 isSearchActive = active,
-                searchQuery = if (!active) "" else it.searchQuery
+                searchQuery = if (!active) "" else it.searchQuery,
+                selectedHashes = if (!active) emptySet() else it.selectedHashes,
+                selectedFolders = if (!active) emptySet() else it.selectedFolders
             )
         }
     }
@@ -594,6 +602,16 @@ class GalleryViewModel(
         }
     }
 
+    private fun markRemovedFromSearch(hashes: Collection<String>) {
+        if (hashes.isEmpty()) return
+        _removedSearchHashes.update { it + hashes }
+    }
+
+    private fun unmarkRemovedFromSearch(hashes: Collection<String>) {
+        if (hashes.isEmpty()) return
+        _removedSearchHashes.update { it - hashes.toSet() }
+    }
+
     private fun GalleryUiState.withRemovedViewerItem(
         fileHash: String,
         bannerMessage: String,
@@ -605,6 +623,7 @@ class GalleryViewModel(
         val nextMedia = remaining.firstOrNull()?.takeIf { activeViewerList.size > 1 }
         return if (updateUndo) {
             copy(
+                selectedHashes = selectedHashes - fileHash,
                 activeViewerMedia = nextMedia,
                 activeViewerList = nextList,
                 statusBannerMessage = bannerMessage,
@@ -612,6 +631,7 @@ class GalleryViewModel(
             )
         } else {
             copy(
+                selectedHashes = selectedHashes - fileHash,
                 activeViewerMedia = nextMedia,
                 activeViewerList = nextList,
                 statusBannerMessage = bannerMessage
@@ -629,10 +649,14 @@ class GalleryViewModel(
                 permissionMessage = "Allow storage access to delete files.",
                 clearUndoOnError = true
             ) { affected ->
+                if (affected > 0 && hashes.isNotEmpty()) {
+                    markRemovedFromSearch(hashes)
+                }
                 val undo = if (affected > 0 && hashes.isNotEmpty()) {
                     BannerUndoAction {
                         viewModelScope.launch {
                             repository.restoreFromTrash(hashes)
+                            unmarkRemovedFromSearch(hashes)
                             _uiState.update {
                                 it.copy(
                                     statusBannerMessage = "Restored ${hashes.size} item${if (hashes.size == 1) "" else "s"}",
@@ -660,7 +684,17 @@ class GalleryViewModel(
     }
 
     fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        val changed = query != _uiState.value.searchQuery
+        if (changed) {
+            _removedSearchHashes.value = emptySet()
+        }
+        _uiState.update {
+            it.copy(
+                searchQuery = query,
+                selectedHashes = if (changed) emptySet() else it.selectedHashes,
+                selectedFolders = if (changed) emptySet() else it.selectedFolders
+            )
+        }
     }
 
     fun recordRecentSearch(query: String) {
@@ -860,6 +894,7 @@ class GalleryViewModel(
                 permissionMessage = "Allow storage access to move files to Private Vault.",
                 clearUndoOnError = true
             ) { affected ->
+                if (affected > 0) markRemovedFromSearch(hashes)
                 _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
@@ -880,6 +915,7 @@ class GalleryViewModel(
                 permissionMessage = "Allow storage access to restore files from Vault.",
                 clearUndoOnError = true
             ) { affected ->
+                if (affected > 0) unmarkRemovedFromSearch(hashes)
                 _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
@@ -900,10 +936,12 @@ class GalleryViewModel(
                 permissionMessage = "Allow storage access to delete files.",
                 clearUndoOnError = true
             ) { affected ->
+                if (affected > 0) markRemovedFromSearch(hashes)
                 val undo = if (affected > 0) {
                     BannerUndoAction {
                         viewModelScope.launch {
                             repository.restoreFromTrash(hashes)
+                            unmarkRemovedFromSearch(hashes)
                             _uiState.update {
                                 it.copy(
                                     statusBannerMessage = "Restored ${hashes.size} item${if (hashes.size == 1) "" else "s"}",
@@ -934,6 +972,7 @@ class GalleryViewModel(
                 result = repository.restoreFromTrash(hashes),
                 permissionMessage = "Allow storage access to restore files."
             ) { affected ->
+                if (affected > 0) unmarkRemovedFromSearch(hashes)
                 _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
@@ -952,6 +991,7 @@ class GalleryViewModel(
                 result = repository.deletePermanently(hashes),
                 permissionMessage = "Allow storage access to permanently delete files."
             ) { affected ->
+                if (affected > 0) markRemovedFromSearch(hashes)
                 _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
@@ -1163,9 +1203,11 @@ class GalleryViewModel(
                 result = repository.moveToTrash(listOf(fileHash)),
                 permissionMessage = "Allow storage access to delete files."
             ) {
+                markRemovedFromSearch(listOf(fileHash))
                 val undo = BannerUndoAction {
                     viewModelScope.launch {
                         repository.restoreFromTrash(listOf(fileHash))
+                        unmarkRemovedFromSearch(listOf(fileHash))
                         _uiState.update {
                             it.copy(statusBannerMessage = "Restored from Trash", statusBannerUndo = null)
                         }
@@ -1189,6 +1231,7 @@ class GalleryViewModel(
                 result = repository.restoreFromTrash(listOf(fileHash)),
                 permissionMessage = "Allow storage access to restore files."
             ) {
+                unmarkRemovedFromSearch(listOf(fileHash))
                 _uiState.update { it.copy(statusBannerMessage = "Restored from Trash") }
                 refreshStorageProfile()
             }
@@ -1201,6 +1244,7 @@ class GalleryViewModel(
                 result = repository.deletePermanently(fileHashes),
                 permissionMessage = "Allow storage access to permanently delete files."
             ) {
+                markRemovedFromSearch(fileHashes)
                 _uiState.update { it.copy(statusBannerMessage = "Deleted permanently") }
                 refreshStorageProfile()
             }
@@ -1213,6 +1257,7 @@ class GalleryViewModel(
                 result = repository.emptyTrash(fileHashes),
                 permissionMessage = "Allow storage access to empty Trash."
             ) { affected ->
+                if (affected > 0) markRemovedFromSearch(fileHashes)
                 _uiState.update {
                     it.copy(
                         selectedHashes = emptySet(),
@@ -1230,6 +1275,7 @@ class GalleryViewModel(
                 result = repository.moveMediaToVault(listOf(fileHash)),
                 permissionMessage = "Allow storage access to move files to Private Vault."
             ) {
+                markRemovedFromSearch(listOf(fileHash))
                 _uiState.update { state ->
                     state.withRemovedViewerItem(
                         fileHash = fileHash,
@@ -1246,6 +1292,7 @@ class GalleryViewModel(
                 result = repository.restoreMediaFromVault(listOf(fileHash)),
                 permissionMessage = "Allow storage access to restore files from Vault."
             ) {
+                unmarkRemovedFromSearch(listOf(fileHash))
                 _uiState.update { state ->
                     state.withRemovedViewerItem(
                         fileHash = fileHash,
@@ -1404,6 +1451,7 @@ class GalleryViewModel(
                     val removed = repository.pruneMissingDbEntries(batch)
                     if (removed.isNotEmpty()) {
                         val removedSet = removed.toSet()
+                        markRemovedFromSearch(removedSet)
                         _uiState.update { state ->
                             val remainingViewerList = state.activeViewerList.filterNot { it.fileHash in removedSet }
                             val activeRemoved = state.activeViewerMedia?.fileHash in removedSet

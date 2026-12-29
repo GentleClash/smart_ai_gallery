@@ -10,10 +10,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -41,12 +43,15 @@ internal fun ModelVariantCard(
     anyDownloading: Boolean,
     partialBytes: Long,
     isIndexingRunning: Boolean,
+    scheduleMode: String,
     onDownloadClick: () -> Unit,
     onClearPartialClick: () -> Unit,
     onIndexNowClick: () -> Unit,
     onIdleScheduleClick: () -> Unit,
+    onStopClick: () -> Unit,
     onUninstallClick: () -> Unit
 ) {
+    val isIdleScheduled = scheduleMode == "IDLE_CHARGING"
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(14.dp),
@@ -114,18 +119,36 @@ internal fun ModelVariantCard(
                         }
                     }
                 } else {
-                    FilledTonalButton(
-                        enabled = !isIndexingRunning,
-                        onClick = onIndexNowClick
-                    ) {
-                        Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Index now")
+                    if (isIndexingRunning) {
+                        OutlinedButton(onClick = onStopClick) {
+                            Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Stop indexing")
+                        }
+                    } else {
+                        FilledTonalButton(onClick = onIndexNowClick) {
+                            Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Index now")
+                        }
                     }
-                    OutlinedButton(onClick = onIdleScheduleClick) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Idle schedule")
+                    if (isIdleScheduled) {
+                        OutlinedButton(onClick = onIdleScheduleClick) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Scheduled", color = MaterialTheme.colorScheme.primary)
+                        }
+                    } else {
+                        OutlinedButton(onClick = onIdleScheduleClick) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Idle schedule")
+                        }
                     }
                     TextButton(
                         onClick = onUninstallClick,

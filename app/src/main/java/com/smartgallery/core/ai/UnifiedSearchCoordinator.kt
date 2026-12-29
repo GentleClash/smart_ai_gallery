@@ -225,4 +225,52 @@ class UnifiedSearchCoordinator(
             semanticError = semanticError
         )
     }
+
+    /**
+     * Runs semantic CLIP scoring once and returns up to [maxHits] ranked `(fileHash, score)` pairs
+     * so callers can paginate `MediaFileEntity` hydration on scroll without re-running the text
+     * encoder or re-scanning embeddings.
+     */
+    suspend fun searchSemanticRanked(
+        query: String,
+        clipVariant: PluginVariant,
+        clipBackend: OrtBackend,
+        clipOptProfile: OrtOptProfile,
+        folderName: String? = null,
+        ignoredFolders: Set<String> = emptySet(),
+        maxHits: Int = SemanticSearchEngine.DEFAULT_MAX_HITS,
+        minScore: Float = 0.18f
+    ): Pair<List<RankedSemanticHit>, String?> = withContext(Dispatchers.IO) {
+        val trimmed = query.trim()
+        if (trimmed.length < 2 || !pluginManager.isVariantInstalledQuick(clipVariant)) {
+            return@withContext emptyList<RankedSemanticHit>() to null
+        }
+        if (!folderName.isNullOrBlank() && folderName in ignoredFolders) {
+            return@withContext emptyList<RankedSemanticHit>() to null
+        }
+        runCatching {
+            semanticSearchEngine.searchRankedHashes(
+                variant = clipVariant,
+                query = trimmed,
+                backend = clipBackend,
+                optProfile = clipOptProfile,
+                maxHits = maxHits,
+                minScore = minScore,
+                folderName = folderName,
+                ignoredFolders = ignoredFolders
+            ) to null
+        }.getOrElse { err ->
+            emptyList<RankedSemanticHit>() to (err.message ?: err.javaClass.simpleName)
+        }
+    }
+
+    /**
+     * Hydrates a single page of ranked semantic hits into live non-trashed, non-private media rows.
+     */
+    suspend fun hydrateSemanticPage(
+        rankedSlice: List<RankedSemanticHit>,
+        allowedHashes: Set<String>? = null
+    ): List<SemanticSearchHit> = semanticSearchEngine.hydrateHits(rankedSlice).let { list ->
+        if (allowedHashes != null) list.filter { it.media.fileHash in allowedHashes } else list
+    }
 }

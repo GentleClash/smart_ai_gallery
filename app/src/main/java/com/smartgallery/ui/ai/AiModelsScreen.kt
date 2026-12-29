@@ -16,12 +16,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DocumentScanner
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -78,6 +80,7 @@ import java.util.Locale
 @Composable
 fun AiModelsScreen(
     activeModelId: String?,
+    scheduleMode: String = "IDLE_CHARGING",
     visionBackendName: String,
     textBackendName: String,
     visionOptProfileName: String,
@@ -268,6 +271,10 @@ fun AiModelsScreen(
     }
 
     fun triggerManualIndexing(target: PluginVariant?, maxImages: Int = Int.MAX_VALUE, folderName: String? = null) {
+        if (indexProgress.phase == AiIndexJobPhase.RUNNING) {
+            onStatusMessage("Indexing is already running")
+            return
+        }
         val snap = ThermalMonitor.readSnapshot(context)
         thermal = snap
         if (ThermalMonitor.isTooHotForManualStart(snap)) {
@@ -338,6 +345,7 @@ fun AiModelsScreen(
                     totalDiskBytes = clipDiskBytes + ocrDiskBytes,
                     thermal = thermal,
                     indexProgress = indexProgress,
+                    scheduleMode = scheduleMode,
                     crashStatus = crashStatus,
                     onIndexAllNow = { showManualHeatWarningAll = true },
                     onScheduleAllIdle = { triggerIdleScheduling(null) },
@@ -528,18 +536,36 @@ fun AiModelsScreen(
                                 }
                             }
                         } else {
-                            FilledTonalButton(
-                                enabled = indexProgress.phase != AiIndexJobPhase.RUNNING,
-                                onClick = { showManualHeatWarning = ocrVariant }
-                            ) {
-                                Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Index now")
+                            if (indexProgress.phase == AiIndexJobPhase.RUNNING) {
+                                OutlinedButton(onClick = { AiIndexingWorker.cancelManualOnly(context) }) {
+                                    Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Stop indexing")
+                                }
+                            } else {
+                                FilledTonalButton(onClick = { showManualHeatWarning = ocrVariant }) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Index now")
+                                }
                             }
-                            OutlinedButton(onClick = { triggerIdleScheduling(ocrVariant) }) {
-                                Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Idle schedule")
+                            if (scheduleMode == "IDLE_CHARGING") {
+                                OutlinedButton(onClick = { triggerIdleScheduling(ocrVariant) }) {
+                                    Icon(
+                                        Icons.Default.CheckCircle,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Scheduled", color = MaterialTheme.colorScheme.primary)
+                                }
+                            } else {
+                                OutlinedButton(onClick = { triggerIdleScheduling(ocrVariant) }) {
+                                    Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("Idle schedule")
+                                }
                             }
                             TextButton(
                                 onClick = { confirmUninstallVariant = ocrVariant },
@@ -700,6 +726,7 @@ fun AiModelsScreen(
                 anyDownloading = downloadProgress != null,
                 partialBytes = variantDiskBytes[variant.modelId] ?: 0L,
                 isIndexingRunning = indexProgress.phase == AiIndexJobPhase.RUNNING,
+                scheduleMode = scheduleMode,
                 onDownloadClick = {
                     if (installedClipVariant != null) {
                         pendingSwitchVariant = variant
@@ -716,6 +743,7 @@ fun AiModelsScreen(
                 },
                 onIndexNowClick = { showManualHeatWarning = variant },
                 onIdleScheduleClick = { triggerIdleScheduling(variant) },
+                onStopClick = { AiIndexingWorker.cancelManualOnly(context) },
                 onUninstallClick = { confirmUninstallVariant = variant }
             )
         }

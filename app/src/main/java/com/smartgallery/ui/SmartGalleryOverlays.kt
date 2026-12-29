@@ -16,20 +16,27 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kyant.backdrop.backdrops.LayerBackdrop
 import com.smartgallery.BuildConfig
 import com.smartgallery.SmartGalleryApplication
 import com.smartgallery.core.ai.AiPluginRegistry
 import com.smartgallery.core.ai.OrtBackend
 import com.smartgallery.core.ai.OrtOptProfile
+import com.smartgallery.core.ai.RankedSemanticHit
+import com.smartgallery.core.ai.SemanticSearchEngine
+import com.smartgallery.core.ai.SemanticSearchHit
+import com.smartgallery.core.ai.UnifiedSearchResult
 import com.smartgallery.core.settings.LiquidGlassQuality
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
@@ -40,8 +47,12 @@ import com.smartgallery.ui.components.LiquidGlassTopBarPill
 import com.smartgallery.ui.screens.SearchOverlayScreen
 import com.smartgallery.ui.theme.AppMotion
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+
+private const val INITIAL_SEMANTIC_PAGE = 36
+private const val SEMANTIC_PAGE_SIZE = 24
 
 /**
  * Floating Liquid Glass top and bottom bars. Kept mounted behind opaque [SearchOverlayScreen]
@@ -203,7 +214,9 @@ fun BoxScope.GalleryGlassOverlays(
 }
 
 /**
- * Full-screen plain Material 3 search overlay with debounced on-device Smart Search wiring.
+ * Full-screen plain Material 3 search overlay with debounced on-device Smart Search wiring,
+ * scroll-paginated CLIP results, live removal of trashed/vaulted/deleted items, and Home-style
+ * selection/action bars.
  */
 @Composable
 fun GallerySearchOverlayHost(
@@ -214,10 +227,16 @@ fun GallerySearchOverlayHost(
     timelineSearchResults: List<MediaFileEntity>,
     activeFolderMedia: List<MediaFileEntity>,
     favoriteMedia: List<MediaFileEntity>,
+    mediaSelectionActions: List<BarActionSpec>,
+    albumSelectionActions: List<BarActionSpec>,
+    onSelectAllMedia: () -> Unit,
+    onDisplayedMediaChanged: (List<MediaFileEntity>) -> Unit,
     viewModel: GalleryViewModel
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val keyboardController = LocalSoftwareKeyboardController.current
+    val removedSearchHashes by viewModel.removedSearchHashes.collectAsStateWithLifecycle()
 
     var lastSearchQuery by remember { mutableStateOf("") }
     var lastSearchPlaceholder by remember { mutableStateOf("Search photos or albums") }
@@ -226,9 +245,17 @@ fun GallerySearchOverlayHost(
     var lastSearchFolders by remember { mutableStateOf<List<FolderSummary>>(emptyList()) }
     var lastSearchMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
     var lastSearchTextSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
-    var ocrResult by remember { mutableStateOf(com.smartgallery.core.ai.UnifiedSearchResult()) }
-    var semanticResult by remember { mutableStateOf(com.smartgallery.core.ai.UnifiedSearchResult()) }
-    var semanticStatusHint by remember { mutableStateOf<String?>(null) }
+    var ocrResult by remember { mutableStateOf(UnifiedSearchResult()) }
+
+    // Retained ranked CLIP hits for instant scroll pagination without re-running Text encoder
+    var rankedSemanticHits by remember { mutableStateOf<List<RankedSemanticHit>>(emptyList()) }
+    var semanticHits by remember { mutableStateOf<List<SemanticSearchHit>>(emptyList()) }
+    var semanticLoadedCursor by remember { mutableIntStateOf(0) }
+    var isLoadingMoreSemantic by remember { mutableStateOf(false) }
+    var semanticError by remember { mutableStateOf<String?>(null) }
+    var activeSemanticVariantLabel by remember { mutableStateOf<String?>(null) }
+    var isSemanticSearching by remember { mutableStateOf(false) }
+    var semanticQueryGeneration by remember { mutableIntStateOf(0) }
 
     // Fast offline OCR search (FTS4 MATCH for Latin/English, LIKE fallback for Chinese/Japanese)
     LaunchedEffect(
@@ -242,7 +269,7 @@ fun GallerySearchOverlayHost(
         val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
         val app = context.applicationContext as? SmartGalleryApplication
         if (!inSearch || isAlbumNameSearch || q.isEmpty() || app == null) {
-            ocrResult = com.smartgallery.core.ai.UnifiedSearchResult()
+            ocrResult = UnifiedSearchResult()
             return@LaunchedEffect
         }
         delay(120L)
@@ -274,6 +301,7 @@ fun GallerySearchOverlayHost(
         uiState.aiTextOptProfile,
         uiState.ignoredFolders
     ) {
+        val gen = ++semanticQueryGeneration
         val q = uiState.searchQuery.trim()
         val variant = AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
         val clip = variant?.clipConfig
@@ -281,12 +309,19 @@ fun GallerySearchOverlayHost(
         if (!inSearch || uiState.activeTab != GalleryTab.TIMELINE || q.length < 2 || variant == null || clip == null || app == null ||
             !app.modelPluginManager.isVariantInstalledQuick(variant)
         ) {
-            semanticResult = com.smartgallery.core.ai.UnifiedSearchResult()
-            semanticStatusHint = null
+            rankedSemanticHits = emptyList()
+            semanticHits = emptyList()
+            semanticLoadedCursor = 0
+            isLoadingMoreSemantic = false
+            semanticError = null
+            activeSemanticVariantLabel = null
+            isSemanticSearching = false
             return@LaunchedEffect
         }
         delay(450L)
-        semanticStatusHint = if (BuildConfig.IS_DEV_BUILD) "AI search…" else "Smart search…"
+        isSemanticSearching = true
+        semanticError = null
+        activeSemanticVariantLabel = variant.variantLabel
         val backend = if (BuildConfig.IS_DEV_BUILD) {
             OrtBackend.entries.firstOrNull { it.name == uiState.aiTextBackend }
                 ?: clip.fixedTextBackend
@@ -299,35 +334,104 @@ fun GallerySearchOverlayHost(
         } else {
             clip.fixedTextOptProfile
         }
-        val res = app.unifiedSearchCoordinator.searchAiAndOcr(
+        val (ranked, err) = app.unifiedSearchCoordinator.searchSemanticRanked(
             query = q,
             clipVariant = variant,
             clipBackend = backend,
             clipOptProfile = opt,
             ignoredFolders = uiState.ignoredFolders,
-            runSemantic = true,
-            semanticTopK = 24,
-            semanticMinScore = 0.18f
+            maxHits = SemanticSearchEngine.DEFAULT_MAX_HITS,
+            minScore = 0.18f
         )
-        semanticResult = res
-        semanticStatusHint = when {
-            res.semanticError != null && BuildConfig.IS_DEV_BUILD ->
-                "AI search error: ${res.semanticError}"
-            BuildConfig.IS_DEV_BUILD && res.semanticHits.isNotEmpty() -> {
-                val topScore = String.format(Locale.US, "%.3f", res.semanticHits.first().score)
-                "AI search (${variant.variantLabel}): ${res.semanticHits.size} match(es), top $topScore"
+        if (gen != semanticQueryGeneration) return@LaunchedEffect
+        val firstEnd = minOf(INITIAL_SEMANTIC_PAGE, ranked.size)
+        val firstPage = if (firstEnd > 0) {
+            app.unifiedSearchCoordinator.hydrateSemanticPage(ranked.subList(0, firstEnd))
+        } else {
+            emptyList()
+        }
+        if (gen != semanticQueryGeneration) return@LaunchedEffect
+        rankedSemanticHits = ranked
+        semanticHits = firstPage
+        semanticLoadedCursor = firstEnd
+        semanticError = err
+        isLoadingMoreSemantic = false
+        isSemanticSearching = false
+    }
+
+    val loadMoreSemantic: () -> Unit = {
+        val app = context.applicationContext as? SmartGalleryApplication
+        val start = semanticLoadedCursor
+        val total = rankedSemanticHits.size
+        val gen = semanticQueryGeneration
+        if (app != null && !isLoadingMoreSemantic && !isSemanticSearching && start < total) {
+            isLoadingMoreSemantic = true
+            val end = minOf(start + SEMANTIC_PAGE_SIZE, total)
+            val slice = rankedSemanticHits.subList(start, end)
+            scope.launch {
+                val page = app.unifiedSearchCoordinator.hydrateSemanticPage(slice)
+                if (gen == semanticQueryGeneration) {
+                    val existing = semanticHits.mapTo(HashSet(semanticHits.size)) { it.media.fileHash }
+                    semanticHits = semanticHits + page.filter { existing.add(it.media.fileHash) }
+                    semanticLoadedCursor = end
+                }
+                if (gen == semanticQueryGeneration) {
+                    isLoadingMoreSemantic = false
+                }
             }
-            BuildConfig.IS_DEV_BUILD ->
-                "AI search (${variant.variantLabel}): 0 matches ≥ 0.18"
-            res.semanticHits.isNotEmpty() ->
-                "Smart search: ${res.semanticHits.size} match(es)"
+        }
+    }
+
+    val visibleRankedCount = remember(rankedSemanticHits, removedSearchHashes) {
+        if (removedSearchHashes.isEmpty()) rankedSemanticHits.size
+        else rankedSemanticHits.count { it.fileHash !in removedSearchHashes }
+    }
+    val visibleLoadedSemanticCount = remember(semanticHits, removedSearchHashes) {
+        if (removedSearchHashes.isEmpty()) semanticHits.size
+        else semanticHits.count { it.media.fileHash !in removedSearchHashes }
+    }
+    val visibleSemanticHits = remember(semanticHits, removedSearchHashes) {
+        if (removedSearchHashes.isEmpty()) semanticHits
+        else semanticHits.filterNot { it.media.fileHash in removedSearchHashes }
+    }
+    val visibleOcrExact = remember(ocrResult.ocrExactMatches, removedSearchHashes) {
+        if (removedSearchHashes.isEmpty()) ocrResult.ocrExactMatches
+        else ocrResult.ocrExactMatches.filterNot { it.fileHash in removedSearchHashes }
+    }
+    val visibleOcrPrefix = remember(ocrResult.ocrPrefixMatches, removedSearchHashes) {
+        if (removedSearchHashes.isEmpty()) ocrResult.ocrPrefixMatches
+        else ocrResult.ocrPrefixMatches.filterNot { it.fileHash in removedSearchHashes }
+    }
+    val visibleOcrCount = visibleOcrExact.size + visibleOcrPrefix.size
+
+    val semanticStatusHint = remember(
+        isSemanticSearching,
+        semanticError,
+        visibleSemanticHits,
+        visibleRankedCount,
+        activeSemanticVariantLabel
+    ) {
+        val label = activeSemanticVariantLabel
+        when {
+            isSemanticSearching -> if (BuildConfig.IS_DEV_BUILD) "AI search…" else "Smart search…"
+            semanticError != null && BuildConfig.IS_DEV_BUILD -> "AI search error: $semanticError"
+            label != null && BuildConfig.IS_DEV_BUILD && visibleRankedCount > 0 -> {
+                val topScore = visibleSemanticHits.firstOrNull()?.score?.let {
+                    String.format(Locale.US, "%.3f", it)
+                } ?: "—"
+                "AI search ($label): $visibleRankedCount match(es), top $topScore"
+            }
+            label != null && BuildConfig.IS_DEV_BUILD ->
+                "AI search ($label): 0 matches ≥ 0.18"
+            visibleRankedCount > 0 ->
+                "Smart search: $visibleRankedCount match(es)"
             else -> null
         }
     }
 
-    val combinedHint = remember(ocrResult.totalOcrCount, ocrResult.ocrError, semanticStatusHint) {
+    val combinedHint = remember(visibleOcrCount, ocrResult.ocrError, semanticStatusHint) {
         val textPart = when {
-            ocrResult.totalOcrCount > 0 -> "Text match: ${ocrResult.totalOcrCount}"
+            visibleOcrCount > 0 -> "Text match: $visibleOcrCount"
             ocrResult.ocrError != null && BuildConfig.IS_DEV_BUILD -> "OCR search error: ${ocrResult.ocrError}"
             else -> null
         }
@@ -360,18 +464,21 @@ fun GallerySearchOverlayHost(
             inFolderDetail,
             q,
             timelineSearchResults,
-            ocrResult,
-            semanticResult,
+            visibleOcrExact,
+            visibleOcrPrefix,
+            visibleSemanticHits,
+            ocrResult.textMatchSnippets,
             activeFolderMedia,
-            favoriteMedia
+            favoriteMedia,
+            removedSearchHashes
         ) {
             if (q.isEmpty() || isAlbumNameSearch) {
                 emptyList()
             } else {
-                val mergedOcrAndSemantic = com.smartgallery.core.ai.UnifiedSearchResult(
-                    ocrExactMatches = ocrResult.ocrExactMatches,
-                    ocrPrefixMatches = ocrResult.ocrPrefixMatches,
-                    semanticHits = if (uiState.activeTab == GalleryTab.TIMELINE) semanticResult.semanticHits else emptyList(),
+                val mergedOcrAndSemantic = UnifiedSearchResult(
+                    ocrExactMatches = visibleOcrExact,
+                    ocrPrefixMatches = visibleOcrPrefix,
+                    semanticHits = if (uiState.activeTab == GalleryTab.TIMELINE) visibleSemanticHits else emptyList(),
                     textMatchSnippets = ocrResult.textMatchSnippets
                 )
                 val lexical = when {
@@ -384,9 +491,15 @@ fun GallerySearchOverlayHost(
                     }
                     else -> timelineSearchResults
                 }
-                mergedOcrAndSemantic.mergeWithLexical(lexical)
+                val merged = mergedOcrAndSemantic.mergeWithLexical(lexical)
+                if (removedSearchHashes.isEmpty()) merged
+                else merged.filterNot { it.fileHash in removedSearchHashes }
             }
         }
+    }
+
+    LaunchedEffect(inSearch, lastSearchMedia) {
+        onDisplayedMediaChanged(if (inSearch) lastSearchMedia else emptyList())
     }
 
     AnimatedVisibility(
@@ -395,6 +508,9 @@ fun GallerySearchOverlayHost(
         exit = AppMotion.searchOverlayExit,
         modifier = Modifier.fillMaxSize()
     ) {
+        val hasMoreSemantic = !lastSearchIsAlbumName &&
+            uiState.activeTab == GalleryTab.TIMELINE &&
+            semanticLoadedCursor < rankedSemanticHits.size
         SearchOverlayScreen(
             query = lastSearchQuery,
             placeholder = lastSearchPlaceholder,
@@ -404,6 +520,24 @@ fun GallerySearchOverlayHost(
             matchedFolders = lastSearchFolders,
             matchedMedia = lastSearchMedia,
             gridColumns = uiState.gridColumns,
+            selectedHashes = uiState.selectedHashes,
+            selectedFolders = uiState.selectedFolders,
+            mediaSelectionActions = mediaSelectionActions,
+            albumSelectionActions = albumSelectionActions,
+            onMediaSelectionChanged = { viewModel.setSelectedHashes(it) },
+            onFolderSelectionChanged = { viewModel.setSelectedFolders(it) },
+            onToggleFolderSelection = { viewModel.toggleFolderSelection(it) },
+            onClearSelection = {
+                if (lastSearchIsAlbumName) viewModel.clearFolderSelection() else viewModel.clearSelection()
+            },
+            onSelectAll = {
+                if (lastSearchIsAlbumName) viewModel.selectAllFolders(lastSearchFolders) else onSelectAllMedia()
+            },
+            hasMoreSemantic = hasMoreSemantic,
+            isLoadingMoreSemantic = isLoadingMoreSemantic,
+            semanticLoadedCount = visibleLoadedSemanticCount,
+            semanticTotalCount = visibleRankedCount,
+            onLoadMoreSemantic = loadMoreSemantic,
             statusHint = combinedHint,
             textMatchSnippets = lastSearchTextSnippets,
             onQueryChange = { viewModel.updateSearchQuery(it) },
@@ -431,6 +565,8 @@ fun GallerySearchOverlayHost(
             },
             onClose = {
                 keyboardController?.hide()
+                viewModel.clearSelection()
+                viewModel.clearFolderSelection()
                 viewModel.setSearchActive(false)
             }
         )

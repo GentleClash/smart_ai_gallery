@@ -50,6 +50,7 @@ internal fun IndexingControlPanel(
     totalDiskBytes: Long,
     thermal: ThermalBatterySnapshot,
     indexProgress: AiIndexingProgressState,
+    scheduleMode: String,
     crashStatus: CrashGuardStatus,
     onIndexAllNow: () -> Unit,
     onScheduleAllIdle: () -> Unit,
@@ -57,6 +58,7 @@ internal fun IndexingControlPanel(
     onResetCrashGuard: () -> Unit
 ) {
     val isRunning = indexProgress.phase == AiIndexJobPhase.RUNNING
+    val isIdleScheduled = scheduleMode == "IDLE_CHARGING"
     val totalFailures = rows.sumOf { it.failureCount }
     val disabledRow = rows.firstOrNull { crashStatus.disabledModelId == it.modelId }
 
@@ -169,10 +171,10 @@ internal fun IndexingControlPanel(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    TextButton(onClick = onStopManual) {
+                    OutlinedButton(onClick = onStopManual) {
                         Icon(Icons.Default.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))
-                        Text("Stop")
+                        Text("Stop indexing")
                     }
                 }
             } else {
@@ -182,10 +184,23 @@ internal fun IndexingControlPanel(
                         Spacer(Modifier.width(4.dp))
                         Text("Index now")
                     }
-                    OutlinedButton(onClick = onScheduleAllIdle) {
-                        Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("Idle schedule")
+                    if (isIdleScheduled) {
+                        OutlinedButton(onClick = onScheduleAllIdle) {
+                            Icon(
+                                Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("Scheduled", color = MaterialTheme.colorScheme.primary)
+                        }
+                    } else {
+                        OutlinedButton(onClick = onScheduleAllIdle) {
+                            Icon(Icons.Default.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Idle schedule")
+                        }
                     }
                 }
             }

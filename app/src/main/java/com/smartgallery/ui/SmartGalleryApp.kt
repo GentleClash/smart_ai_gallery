@@ -537,14 +537,55 @@ fun SmartGalleryApp(
         uiState.selectedFolders.isNotEmpty()
     val anySelectionMode = selectionMode || albumSelectionMode
     val inSearch = uiState.isSearchActive && uiState.activeTab != GalleryTab.LIBRARY
+    var searchDisplayedMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
     var wasInSearch by remember { mutableStateOf(false) }
+    var resumeManualIndexingAfterSearch by remember {
+        mutableStateOf<com.smartgallery.core.ai.AiIndexingWorker.Companion.ManualRunParams?>(null)
+    }
     LaunchedEffect(inSearch) {
-        if (wasInSearch && !inSearch) {
+        if (!wasInSearch && inSearch) {
+            wasInSearch = true
+            com.smartgallery.core.ai.AiIndexingWorker.isSearchActive.set(true)
+            val snap = com.smartgallery.core.ai.AiIndexingStateHolder.state.value
+            if (snap.phase == com.smartgallery.core.ai.AiIndexJobPhase.RUNNING && snap.isManualRun) {
+                val baseParams = com.smartgallery.core.ai.AiIndexingWorker.activeManualRun
+                    ?: com.smartgallery.core.ai.AiIndexingWorker.Companion.ManualRunParams(
+                        modelId = null,
+                        maxImages = Int.MAX_VALUE,
+                        folderName = null,
+                        targetHashes = null
+                    )
+                val remainingMax = if (baseParams.maxImages == Int.MAX_VALUE) {
+                    Int.MAX_VALUE
+                } else {
+                    (baseParams.maxImages - snap.processedInRun).coerceAtLeast(1)
+                }
+                resumeManualIndexingAfterSearch = baseParams.copy(maxImages = remainingMax)
+                com.smartgallery.core.ai.AiIndexingWorker.cancelManualOnly(context, clearPendingAutoDelta = false)
+                viewModel.showStatusMessage("Indexing paused while searching")
+            }
+        } else if (wasInSearch && !inSearch) {
+            wasInSearch = false
             // Release lazy text encoder right after closing Search and refresh glass backdrop
             (context.applicationContext as? SmartGalleryApplication)?.mobileClipRuntime?.unloadTextSession()
+            com.smartgallery.core.ai.AiIndexingWorker.isSearchActive.set(false)
             backdropRefreshTick++
+            val pending = resumeManualIndexingAfterSearch
+            if (pending != null) {
+                com.smartgallery.core.ai.AiIndexingWorker.awaitWorkerIdle()
+                if (!com.smartgallery.core.ai.AiIndexingWorker.isSearchActive.get()) {
+                    resumeManualIndexingAfterSearch = null
+                    com.smartgallery.core.ai.AiIndexingWorker.enqueueManualIndexing(
+                        context = context,
+                        modelId = pending.modelId,
+                        maxImages = pending.maxImages,
+                        folderName = pending.folderName,
+                        targetHashes = pending.targetHashes
+                    )
+                    viewModel.showStatusMessage("Resuming photo indexing…")
+                }
+            }
         }
-        wasInSearch = inSearch
     }
 
     val tabPagerState = rememberPagerState(
@@ -654,6 +695,7 @@ fun SmartGalleryApp(
     }
 
     val currentSelectableList: List<MediaFileEntity> = when {
+        inSearch -> searchDisplayedMedia
         uiState.activeTab == GalleryTab.TIMELINE -> timelineMedia
         inFolderDetail -> activeFolderMedia
         uiState.activeTab == GalleryTab.FAVORITES -> favoriteMedia
@@ -773,10 +815,17 @@ fun SmartGalleryApp(
     }
 
     // Single source of truth for both Material 3 and Liquid Glass action bars
+    val favoriteHashSet = remember(favoriteMedia) {
+        favoriteMedia.mapTo(HashSet(favoriteMedia.size)) { it.fileHash }
+    }
     val selectedItems = remember(currentSelectableList, uiState.selectedHashes) {
         currentSelectableList.filter { it.fileHash in uiState.selectedHashes }
     }
-    val allSelectedFavorited = selectedItems.isNotEmpty() && selectedItems.all { it.isFavorite == 1 }
+    val allSelectedFavorited = selectedItems.isNotEmpty() && if (inVault) {
+        selectedItems.all { it.isFavorite == 1 }
+    } else {
+        selectedItems.all { it.fileHash in favoriteHashSet }
+    }
     val albumSelectionActions = buildAlbumSelectionActions(
         canRename = uiState.selectedFolders.size == 1,
         onRename = {
@@ -1523,6 +1572,7 @@ fun SmartGalleryApp(
                                 LibrarySection.MODELS -> {
                                     com.smartgallery.ui.ai.AiModelsScreen(
                                         activeModelId = uiState.activeAiModelId,
+                                        scheduleMode = uiState.aiIndexingScheduleMode,
                                         visionBackendName = uiState.aiVisionBackend,
                                         textBackendName = uiState.aiTextBackend,
                                         visionOptProfileName = uiState.aiVisionOptProfile,
@@ -1587,6 +1637,10 @@ fun SmartGalleryApp(
             timelineSearchResults = timelineSearchResults,
             activeFolderMedia = activeFolderMedia,
             favoriteMedia = favoriteMedia,
+            mediaSelectionActions = mediaSelectionActions,
+            albumSelectionActions = albumSelectionActions,
+            onSelectAllMedia = handleSelectAllClick,
+            onDisplayedMediaChanged = { searchDisplayedMedia = it },
             viewModel = viewModel
         )
 
