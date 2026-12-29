@@ -33,8 +33,8 @@ import com.smartgallery.SmartGalleryApplication
 import com.smartgallery.core.ai.AiPluginRegistry
 import com.smartgallery.core.ai.OrtBackend
 import com.smartgallery.core.ai.OrtOptProfile
+import com.smartgallery.core.ai.AiSearchDefaults
 import com.smartgallery.core.ai.RankedSemanticHit
-import com.smartgallery.core.ai.SemanticSearchEngine
 import com.smartgallery.core.ai.SemanticSearchHit
 import com.smartgallery.core.ai.UnifiedSearchResult
 import com.smartgallery.core.settings.LiquidGlassQuality
@@ -50,9 +50,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
-
-private const val INITIAL_SEMANTIC_PAGE = 36
-private const val SEMANTIC_PAGE_SIZE = 24
 
 /**
  * Floating Liquid Glass top and bottom bars. Kept mounted behind opaque [SearchOverlayScreen]
@@ -340,11 +337,11 @@ fun GallerySearchOverlayHost(
             clipBackend = backend,
             clipOptProfile = opt,
             ignoredFolders = uiState.ignoredFolders,
-            maxHits = SemanticSearchEngine.DEFAULT_MAX_HITS,
-            minScore = 0.20f
+            maxHits = AiSearchDefaults.MAX_SEMANTIC_HITS,
+            minScore = AiSearchDefaults.MIN_SEMANTIC_SCORE
         )
         if (gen != semanticQueryGeneration) return@LaunchedEffect
-        val firstEnd = minOf(INITIAL_SEMANTIC_PAGE, ranked.size)
+        val firstEnd = minOf(AiSearchDefaults.INITIAL_SEMANTIC_PAGE, ranked.size)
         val firstPage = if (firstEnd > 0) {
             app.unifiedSearchCoordinator.hydrateSemanticPage(ranked.subList(0, firstEnd))
         } else {
@@ -366,7 +363,7 @@ fun GallerySearchOverlayHost(
         val gen = semanticQueryGeneration
         if (app != null && !isLoadingMoreSemantic && !isSemanticSearching && start < total) {
             isLoadingMoreSemantic = true
-            val end = minOf(start + SEMANTIC_PAGE_SIZE, total)
+            val end = minOf(start + AiSearchDefaults.SEMANTIC_PAGE_SIZE, total)
             val slice = rankedSemanticHits.subList(start, end)
             scope.launch {
                 val page = app.unifiedSearchCoordinator.hydrateSemanticPage(slice)
@@ -421,8 +418,10 @@ fun GallerySearchOverlayHost(
                 } ?: "—"
                 "AI search ($label): $visibleRankedCount match(es), top $topScore"
             }
-            label != null && BuildConfig.IS_DEV_BUILD ->
-                "AI search ($label): 0 matches ≥ 0.20"
+            label != null && BuildConfig.IS_DEV_BUILD -> {
+                val minLabel = String.format(Locale.US, "%.2f", AiSearchDefaults.MIN_SEMANTIC_SCORE)
+                "AI search ($label): 0 matches ≥ $minLabel"
+            }
             visibleRankedCount > 0 ->
                 "Smart search: $visibleRankedCount match(es)"
             else -> null

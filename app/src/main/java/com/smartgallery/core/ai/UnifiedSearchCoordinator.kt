@@ -47,8 +47,6 @@ class UnifiedSearchCoordinator(
     private val pluginManager: ModelPluginManager
 ) {
     companion object {
-        private const val MAX_OCR_RESULTS = 100
-        private const val SNIPPET_MAX_LEN = 48
         private val TOKEN_REGEX = Regex("[\\p{L}\\p{N}]+")
         private val WHITESPACE_REGEX = Regex("\\s+")
 
@@ -101,13 +99,14 @@ class UnifiedSearchCoordinator(
                     idx = lowerFlat.indexOf(firstTok)
                 }
             }
-            if (idx < 0 || flat.length <= SNIPPET_MAX_LEN) {
-                return if (flat.length <= SNIPPET_MAX_LEN) flat
-                else flat.take(SNIPPET_MAX_LEN - 1).trimEnd() + "…"
+            val maxLen = AiSearchDefaults.SNIPPET_MAX_LEN
+            if (idx < 0 || flat.length <= maxLen) {
+                return if (flat.length <= maxLen) flat
+                else flat.take(maxLen - 1).trimEnd() + "…"
             }
             val start = (idx - 14).coerceAtLeast(0)
-            val end = (start + SNIPPET_MAX_LEN).coerceAtMost(flat.length)
-            val adjustedStart = (end - SNIPPET_MAX_LEN).coerceAtLeast(0)
+            val end = (start + maxLen).coerceAtMost(flat.length)
+            val adjustedStart = (end - maxLen).coerceAtLeast(0)
             val slice = flat.substring(adjustedStart, end).trim()
             val prefix = if (adjustedStart > 0) "…" else ""
             val suffix = if (end < flat.length) "…" else ""
@@ -133,8 +132,8 @@ class UnifiedSearchCoordinator(
         ignoredFolders: Set<String> = emptySet(),
         allowedHashes: Set<String>? = null,
         runSemantic: Boolean = true,
-        semanticTopK: Int = 24,
-        semanticMinScore: Float = 0.20f
+        semanticTopK: Int = AiSearchDefaults.SEMANTIC_PAGE_SIZE,
+        semanticMinScore: Float = AiSearchDefaults.MIN_SEMANTIC_SCORE
     ): UnifiedSearchResult = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return@withContext UnifiedSearchResult()
@@ -152,19 +151,20 @@ class UnifiedSearchCoordinator(
         // 1. OCR search (FTS4 MATCH for Latin/English, LIKE fallback for Chinese/Japanese)
         var ocrError: String? = null
         val ocrRows: List<OcrSearchMatchRow> = runCatching {
+            val maxOcr = AiSearchDefaults.MAX_OCR_RESULTS
             if (isCjk) {
                 val escaped = escapeLikePattern(trimmed)
                 when {
-                    !folderName.isNullOrBlank() -> dao.searchOcrLikeInFolder(escaped, MAX_OCR_RESULTS, folderName)
-                    ignoredList.isNotEmpty() -> dao.searchOcrLikeExcluding(escaped, MAX_OCR_RESULTS, ignoredList)
-                    else -> dao.searchOcrLike(escaped, MAX_OCR_RESULTS)
+                    !folderName.isNullOrBlank() -> dao.searchOcrLikeInFolder(escaped, maxOcr, folderName)
+                    ignoredList.isNotEmpty() -> dao.searchOcrLikeExcluding(escaped, maxOcr, ignoredList)
+                    else -> dao.searchOcrLike(escaped, maxOcr)
                 }
             } else {
                 val ftsQuery = buildFtsPrefixQuery(trimmed) ?: return@runCatching emptyList()
                 when {
-                    !folderName.isNullOrBlank() -> dao.searchOcrFtsInFolder(ftsQuery, MAX_OCR_RESULTS, folderName)
-                    ignoredList.isNotEmpty() -> dao.searchOcrFtsExcluding(ftsQuery, MAX_OCR_RESULTS, ignoredList)
-                    else -> dao.searchOcrFts(ftsQuery, MAX_OCR_RESULTS)
+                    !folderName.isNullOrBlank() -> dao.searchOcrFtsInFolder(ftsQuery, maxOcr, folderName)
+                    ignoredList.isNotEmpty() -> dao.searchOcrFtsExcluding(ftsQuery, maxOcr, ignoredList)
+                    else -> dao.searchOcrFts(ftsQuery, maxOcr)
                 }
             }
         }.getOrElse { err ->
@@ -238,8 +238,8 @@ class UnifiedSearchCoordinator(
         clipOptProfile: OrtOptProfile,
         folderName: String? = null,
         ignoredFolders: Set<String> = emptySet(),
-        maxHits: Int = SemanticSearchEngine.DEFAULT_MAX_HITS,
-        minScore: Float = 0.20f
+        maxHits: Int = AiSearchDefaults.MAX_SEMANTIC_HITS,
+        minScore: Float = AiSearchDefaults.MIN_SEMANTIC_SCORE
     ): Pair<List<RankedSemanticHit>, String?> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.length < 2 || !pluginManager.isVariantInstalledQuick(clipVariant)) {

@@ -34,7 +34,7 @@ class SemanticSearchEngine(
         query: String,
         backend: OrtBackend,
         optProfile: OrtOptProfile,
-        maxHits: Int = DEFAULT_MAX_HITS,
+        maxHits: Int = AiSearchDefaults.MAX_SEMANTIC_HITS,
         minScore: Float = 0.0f,
         folderName: String? = null,
         ignoredFolders: Set<String> = emptySet()
@@ -115,9 +115,5 @@ class SemanticSearchEngine(
             ignoredFolders = ignoredFolders
         )
         return hydrateHits(ranked)
-    }
-
-    companion object {
-        const val DEFAULT_MAX_HITS = 300
     }
 }
