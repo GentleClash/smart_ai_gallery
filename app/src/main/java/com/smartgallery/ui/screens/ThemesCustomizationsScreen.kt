@@ -13,6 +13,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -33,6 +34,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.smartgallery.core.settings.AppThemeMode
 import com.smartgallery.core.settings.LiquidGlassConfig
+import com.smartgallery.core.tags.TagColorPalette
+import com.smartgallery.ui.components.LibraryRowCard
+import com.smartgallery.ui.components.TagChip
+import com.smartgallery.ui.components.TagColorSwatchRow
 
 @Composable
 fun ThemesAndCustomizationsContent(
@@ -40,6 +45,9 @@ fun ThemesAndCustomizationsContent(
     trueDarkAmoled: Boolean,
     hideBarsOnScroll: Boolean,
     liquidGlass: LiquidGlassConfig,
+    defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
+    onDefaultTagColorChanged: (String) -> Unit = {},
+    onOpenTags: () -> Unit = {},
     onThemeModeChanged: (AppThemeMode) -> Unit,
     onTrueDarkChanged: (Boolean) -> Unit,
     onHideBarsOnScrollChanged: (Boolean) -> Unit,
@@ -312,5 +320,53 @@ fun ThemesAndCustomizationsContent(
                 }
             }
         }
+
+        Text(
+            text = "Tag appearance",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Default tag color",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = TagColorPalette.swatchLabel(defaultTagColorKey),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TagChip(
+                        tagName = "sample",
+                        perTagColors = emptyMap(),
+                        defaultColorKey = defaultTagColorKey
+                    )
+                }
+                TagColorSwatchRow(
+                    selectedKey = defaultTagColorKey,
+                    onSelectKey = onDefaultTagColorChanged
+                )
+            }
+        }
+        LibraryRowCard(
+            icon = Icons.AutoMirrored.Filled.Label,
+            title = "Customize individual tag colors",
+            subtitle = "Open Library → Tags to override colors for specific tags",
+            onClick = onOpenTags
+        )
     }
 }

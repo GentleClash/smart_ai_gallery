@@ -22,10 +22,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Label
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -59,6 +61,7 @@ import com.smartgallery.ui.components.PinchZoomMediaGrid
 import com.smartgallery.ui.components.TagChip
 import com.smartgallery.ui.components.TagColorSwatchRow
 import java.io.File
+import java.util.Locale
 
 /**
  * Library → Tags screen displaying either a 2-column grid of manual tags (with per-tag color
@@ -85,6 +88,7 @@ fun TagsScreen(
     perTagColors: Map<String, String> = emptyMap(),
     onSetTagColor: (tagName: String, colorKey: String) -> Unit = { _, _ -> }
 ) {
+    var filterQuery by remember { mutableStateOf("") }
     var renamingTag by remember { mutableStateOf<TagSummary?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var deletingTag by remember { mutableStateOf<TagSummary?>(null) }
@@ -140,17 +144,87 @@ fun TagsScreen(
         return
     }
 
-    LazyVerticalGrid(
-        state = tagsGridState,
-        columns = GridCells.Fixed(2),
-        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-        modifier = modifier.fillMaxSize()
-    ) {
-        items(tagSummaries, key = { it.tagName }) { summary ->
-            val coverFile = remember(summary.coverFilePath) { File(summary.coverFilePath) }
-            var menuExpanded by remember { mutableStateOf(false) }
+    val normalizedFilter = remember(filterQuery) {
+        filterQuery.trim().trimStart('#').lowercase(Locale.ROOT)
+    }
+    val displayedTags = remember(tagSummaries, normalizedFilter) {
+        if (normalizedFilter.isEmpty()) tagSummaries
+        else tagSummaries.filter { it.tagName.contains(normalizedFilter) }
+    }
+
+    Column(modifier = modifier.fillMaxSize()) {
+        OutlinedTextField(
+            value = filterQuery,
+            onValueChange = {
+                if (it.length <= TagNormalizer.MAX_TAG_INPUT_LENGTH) filterQuery = it
+            },
+            placeholder = { Text("Search tags") },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null
+                )
+            },
+            trailingIcon = if (filterQuery.isNotEmpty()) {
+                {
+                    IconButton(onClick = { filterQuery = "" }) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Clear"
+                        )
+                    }
+                }
+            } else {
+                null
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp)
+        )
+
+        if (displayedTags.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(32.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(44.dp)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = "No matching tags",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+                Text(
+                    text = "No tags match \"${filterQuery.trim()}\".",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+        } else {
+            LazyVerticalGrid(
+                state = tagsGridState,
+                columns = GridCells.Fixed(2),
+                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 16.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                modifier = Modifier.weight(1f).fillMaxWidth()
+            ) {
+                items(displayedTags, key = { it.tagName }) { summary ->
+                    val coverFile = remember(summary.coverFilePath) { File(summary.coverFilePath) }
+                    var menuExpanded by remember { mutableStateOf(false) }
 
             Column(
                 modifier = Modifier
@@ -255,6 +329,8 @@ fun TagsScreen(
                 }
             }
         }
+    }
+    }
     }
 
     coloringTag?.let { target ->

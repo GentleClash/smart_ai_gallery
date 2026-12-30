@@ -458,6 +458,7 @@ fun SmartGalleryApp(
     val inSearch = uiState.isSearchActive && uiState.activeTab != GalleryTab.LIBRARY
     var searchDisplayedMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
     var smartSearchEnabled by remember { mutableStateOf(false) }
+    var openSearchWithSmartEnabled by remember { mutableStateOf(false) }
     var mustFilterTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var mayFilterTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showTagFilterSheet by remember { mutableStateOf(false) }
@@ -467,7 +468,7 @@ fun SmartGalleryApp(
         mutableStateOf<com.smartgallery.core.ai.AiIndexingWorker.Companion.ManualRunParams?>(null)
     }
 
-    // Reset Smart Search toggle (always OFF by default) and filter sheet on Search exit/open
+    // Reset Smart Search toggle on Search exit; consume one-shot Library launch flag on open
     LaunchedEffect(inSearch) {
         if (!inSearch) {
             smartSearchEnabled = false
@@ -480,7 +481,8 @@ fun SmartGalleryApp(
             }
         } else if (!wasInSearch) {
             wasInSearch = true
-            smartSearchEnabled = false
+            smartSearchEnabled = openSearchWithSmartEnabled
+            openSearchWithSmartEnabled = false
         }
     }
 
@@ -1357,6 +1359,7 @@ fun SmartGalleryApp(
                                         hasSmartSearchReady = hasInstalledAiModel == true && !uiState.activeAiModelId.isNullOrBlank(),
                                         onOpenSmartSearch = {
                                             if (hasInstalledAiModel == true && !uiState.activeAiModelId.isNullOrBlank()) {
+                                                openSearchWithSmartEnabled = true
                                                 viewModel.selectTab(GalleryTab.TIMELINE)
                                                 viewModel.setSearchActive(true)
                                             } else {
@@ -1501,7 +1504,6 @@ fun SmartGalleryApp(
                                         searchQuery = settingsSearchQuery,
                                         liquidGlassEnabled = uiState.liquidGlass.enabled,
                                         defaultTagColorKey = uiState.defaultTagColorKey,
-                                        onDefaultTagColorChanged = { viewModel.setDefaultTagColorKey(it) },
                                         onOpenTags = {
                                             settingsSearchActive = false
                                             settingsSearchQuery = ""
@@ -1552,6 +1554,9 @@ fun SmartGalleryApp(
                                         trueDarkAmoled = uiState.trueDarkAmoled,
                                         hideBarsOnScroll = uiState.hideBarsOnScroll,
                                         liquidGlass = uiState.liquidGlass,
+                                        defaultTagColorKey = uiState.defaultTagColorKey,
+                                        onDefaultTagColorChanged = { viewModel.setDefaultTagColorKey(it) },
+                                        onOpenTags = { viewModel.openLibrarySection(LibrarySection.TAGS) },
                                         onThemeModeChanged = { viewModel.setThemeMode(it) },
                                         onTrueDarkChanged = { viewModel.setTrueDarkAmoled(it) },
                                         onHideBarsOnScrollChanged = { viewModel.setHideBarsOnScroll(it) },
