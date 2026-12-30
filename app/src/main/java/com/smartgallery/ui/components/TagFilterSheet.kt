@@ -1,5 +1,6 @@
 package com.smartgallery.ui.components
 
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -11,7 +12,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -25,7 +25,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -41,6 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import com.smartgallery.core.tags.TagColorPalette
 import com.smartgallery.core.tags.TagNormalizer
 import com.smartgallery.data.local.dao.TagSummary
 
@@ -54,6 +54,8 @@ fun TagFilterSheet(
     allTags: List<TagSummary>,
     initialMustTags: Set<String>,
     initialMayTags: Set<String>,
+    perTagColors: Map<String, String> = emptyMap(),
+    defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
     onApply: (mustTags: Set<String>, mayTags: Set<String>) -> Unit,
     onDismiss: () -> Unit,
     peopleSlot: (@Composable () -> Unit)? = null
@@ -114,6 +116,8 @@ fun TagFilterSheet(
                     onQueryChange = { mustQuery = it },
                     allTags = allTags,
                     maxCount = TagNormalizer.MAX_FILTER_TAGS_PER_BUCKET,
+                    perTagColors = perTagColors,
+                    defaultTagColorKey = defaultTagColorKey,
                     onToggleTag = { tag ->
                         draftMust = if (tag in draftMust) {
                             draftMust - tag
@@ -139,6 +143,8 @@ fun TagFilterSheet(
                     onQueryChange = { mayQuery = it },
                     allTags = allTags,
                     maxCount = TagNormalizer.MAX_FILTER_TAGS_PER_BUCKET,
+                    perTagColors = perTagColors,
+                    defaultTagColorKey = defaultTagColorKey,
                     onToggleTag = { tag ->
                         draftMay = if (tag in draftMay) {
                             draftMay - tag
@@ -221,16 +227,24 @@ private fun TagFilterBucketSection(
     onQueryChange: (String) -> Unit,
     allTags: List<TagSummary>,
     maxCount: Int,
+    perTagColors: Map<String, String>,
+    defaultTagColorKey: String,
     onToggleTag: (String) -> Unit,
     onClear: () -> Unit
 ) {
     val atCap = selectedTags.size >= maxCount
     val normQuery = remember(query) { TagNormalizer.normalizePrefix(query) }
-    val candidates = remember(allTags, selectedTags, normQuery) {
+    val isIdle = normQuery.isNullOrEmpty()
+    val candidates = remember(allTags, selectedTags, normQuery, isIdle) {
+        val cap = if (isIdle) {
+            TagNormalizer.MAX_FILTER_IDLE_SUGGESTIONS
+        } else {
+            TagNormalizer.MAX_FILTER_SEARCH_SUGGESTIONS
+        }
         allTags
             .filter { it.tagName !in selectedTags }
-            .filter { normQuery.isNullOrEmpty() || it.tagName.contains(normQuery) }
-            .take(18)
+            .filter { isIdle || it.tagName.contains(normQuery.orEmpty()) }
+            .take(cap)
     }
 
     Column(
@@ -264,20 +278,14 @@ private fun TagFilterBucketSection(
         if (selectedTags.isNotEmpty()) {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 selectedTags.sorted().forEach { tag ->
-                    InputChip(
-                        selected = true,
-                        onClick = { onToggleTag(tag) },
-                        label = { Text("#$tag") },
-                        trailingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Remove $tag",
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
+                    TagChip(
+                        tagName = tag,
+                        perTagColors = perTagColors,
+                        defaultColorKey = defaultTagColorKey,
+                        onRemove = { onToggleTag(tag) }
                     )
                 }
             }
@@ -285,7 +293,9 @@ private fun TagFilterBucketSection(
 
         OutlinedTextField(
             value = query,
-            onValueChange = onQueryChange,
+            onValueChange = {
+                if (it.length <= TagNormalizer.MAX_TAG_INPUT_LENGTH) onQueryChange(it)
+            },
             placeholder = { Text(if (atCap) "Limit reached ($maxCount/$maxCount)" else "Find a tag…") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
             trailingIcon = if (query.isNotEmpty()) {
@@ -309,6 +319,22 @@ private fun TagFilterBucketSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+        } else if (isIdle) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                candidates.forEach { summary ->
+                    FilterChip(
+                        selected = false,
+                        enabled = !atCap,
+                        onClick = { onToggleTag(summary.tagName) },
+                        label = { Text("#${summary.tagName} (${summary.count})") }
+                    )
+                }
+            }
         } else {
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

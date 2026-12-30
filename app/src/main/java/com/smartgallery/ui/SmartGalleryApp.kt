@@ -489,7 +489,7 @@ fun SmartGalleryApp(
     val clipSearchActive = inSearch &&
         smartSearchEnabled &&
         hasInstalledClipModel &&
-        !uiState.searchQuery.trim().startsWith("#") &&
+        com.smartgallery.core.tags.TagNormalizer.parseHashtagQuery(uiState.searchQuery) == null &&
         uiState.activeTab == GalleryTab.TIMELINE
     LaunchedEffect(clipSearchActive) {
         if (!wasClipSearchActive && clipSearchActive) {
@@ -1385,7 +1385,10 @@ fun SmartGalleryApp(
                                         onColumnsChanged = { viewModel.setGridColumns(it) },
                                         onMediaClick = { handleMediaClick(it, activeTagMedia, ViewerSource.TAG) },
                                         onSelectionChanged = { viewModel.setSelectedHashes(it) },
-                                        onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) }
+                                        onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) },
+                                        defaultTagColorKey = uiState.defaultTagColorKey,
+                                        perTagColors = uiState.perTagColors,
+                                        onSetTagColor = { tagName, key -> viewModel.setTagColor(tagName, key) }
                                     )
                                 }
 
@@ -1497,6 +1500,13 @@ fun SmartGalleryApp(
                                         searchActive = settingsSearchActive,
                                         searchQuery = settingsSearchQuery,
                                         liquidGlassEnabled = uiState.liquidGlass.enabled,
+                                        defaultTagColorKey = uiState.defaultTagColorKey,
+                                        onDefaultTagColorChanged = { viewModel.setDefaultTagColorKey(it) },
+                                        onOpenTags = {
+                                            settingsSearchActive = false
+                                            settingsSearchQuery = ""
+                                            viewModel.openLibrarySection(LibrarySection.TAGS)
+                                        },
                                         onAutoLockChanged = { viewModel.setAutoLockVaultOnMinimize(it) },
                                         onDefaultColumnsChanged = { viewModel.setGridColumns(it, persistDefault = true) },
                                         onOpenIgnoredAlbums = { showIgnoredAlbumsDialog = true },
@@ -1722,6 +1732,8 @@ fun SmartGalleryApp(
                     onIndexForSmartSearch = indexSingleMediaForSmartSearch,
                     activeMediaTags = activeViewerTags,
                     allTagSummaries = tagSummaries,
+                    perTagColors = uiState.perTagColors,
+                    defaultTagColorKey = uiState.defaultTagColorKey,
                     tagFeedbackMessage = uiState.tagFeedbackMessage,
                     onAddTag = { target, rawTag -> viewModel.addManualTag(target.fileHash, rawTag) },
                     onRemoveTag = { target, tagName -> viewModel.removeManualTag(target.fileHash, tagName) },

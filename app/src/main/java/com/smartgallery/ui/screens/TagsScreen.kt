@@ -21,10 +21,11 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DriveFileRenameOutline
-import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -47,19 +48,21 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
+import com.smartgallery.core.tags.TagColorPalette
 import com.smartgallery.core.tags.TagNormalizer
 import com.smartgallery.data.local.dao.TagSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
 import com.smartgallery.ui.components.ConfirmActionDialog
 import com.smartgallery.ui.components.PinchZoomMediaGrid
+import com.smartgallery.ui.components.TagChip
+import com.smartgallery.ui.components.TagColorSwatchRow
 import java.io.File
 
 /**
- * Library → Tags screen displaying either a 2-column grid of manual tags (with merge-safe rename
- * and confirmed global delete) or the photo grid for the currently opened tag.
+ * Library → Tags screen displaying either a 2-column grid of manual tags (with per-tag color
+ * override, merge-safe rename, and confirmed global delete) or the photo grid for the opened tag.
  */
 @Composable
 fun TagsScreen(
@@ -77,11 +80,16 @@ fun TagsScreen(
     onMediaClick: (MediaFileEntity) -> Unit,
     onSelectionChanged: (Set<String>) -> Unit,
     onMediaLoadError: (MediaFileEntity) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
+    perTagColors: Map<String, String> = emptyMap(),
+    onSetTagColor: (tagName: String, colorKey: String) -> Unit = { _, _ -> }
 ) {
     var renamingTag by remember { mutableStateOf<TagSummary?>(null) }
     var renameInput by remember { mutableStateOf("") }
     var deletingTag by remember { mutableStateOf<TagSummary?>(null) }
+    var coloringTag by remember { mutableStateOf<TagSummary?>(null) }
+    var draftColorKey by remember { mutableStateOf(TagColorPalette.DEFAULT_TAG_COLOR_KEY) }
 
     if (selectedTag != null) {
         PinchZoomMediaGrid(
@@ -110,7 +118,7 @@ fun TagsScreen(
             verticalArrangement = Arrangement.Center
         ) {
             Icon(
-                imageVector = Icons.Default.Label,
+                imageVector = Icons.AutoMirrored.Filled.Label,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(48.dp)
@@ -197,6 +205,16 @@ fun TagsScreen(
                             onDismissRequest = { menuExpanded = false }
                         ) {
                             DropdownMenuItem(
+                                text = { Text("Color") },
+                                leadingIcon = { Icon(Icons.Default.Palette, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    draftColorKey = perTagColors[summary.tagName]
+                                        ?: TagColorPalette.DEFAULT_TAG_COLOR_KEY
+                                    coloringTag = summary
+                                }
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Rename") },
                                 leadingIcon = { Icon(Icons.Default.DriveFileRenameOutline, contentDescription = null) },
                                 onClick = {
@@ -218,17 +236,15 @@ fun TagsScreen(
                 }
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 2.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "#${summary.tagName}",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(end = 6.dp)
+                    TagChip(
+                        tagName = summary.tagName,
+                        perTagColors = perTagColors,
+                        defaultColorKey = defaultTagColorKey,
+                        modifier = Modifier.weight(1f, fill = false).padding(end = 6.dp)
                     )
                     Text(
                         text = summary.count.toString(),
@@ -239,6 +255,71 @@ fun TagsScreen(
                 }
             }
         }
+    }
+
+    coloringTag?.let { target ->
+        val previewColors = remember(draftColorKey, target.tagName) {
+            if (draftColorKey == TagColorPalette.DEFAULT_TAG_COLOR_KEY) {
+                emptyMap()
+            } else {
+                mapOf(target.tagName to draftColorKey)
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { coloringTag = null },
+            title = { Text("Color for #${target.tagName}") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TagChip(
+                            tagName = target.tagName,
+                            perTagColors = previewColors,
+                            defaultColorKey = defaultTagColorKey
+                        )
+                        Text(
+                            text = if (draftColorKey == TagColorPalette.DEFAULT_TAG_COLOR_KEY) {
+                                "Using default (${TagColorPalette.swatchLabel(defaultTagColorKey)})"
+                            } else {
+                                TagColorPalette.swatchLabel(draftColorKey)
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TagColorSwatchRow(
+                        selectedKey = draftColorKey,
+                        onSelectKey = { draftColorKey = it }
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val key = draftColorKey
+                        coloringTag = null
+                        onSetTagColor(target.tagName, key)
+                    }
+                ) {
+                    Text("Save")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (draftColorKey != TagColorPalette.DEFAULT_TAG_COLOR_KEY) {
+                        TextButton(onClick = { draftColorKey = TagColorPalette.DEFAULT_TAG_COLOR_KEY }) {
+                            Text("Reset")
+                        }
+                    }
+                    TextButton(onClick = { coloringTag = null }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
     }
 
     renamingTag?.let { target ->
@@ -254,12 +335,14 @@ fun TagsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     OutlinedTextField(
                         value = renameInput,
-                        onValueChange = { if (it.length <= 40) renameInput = it },
+                        onValueChange = {
+                            if (it.length <= TagNormalizer.MAX_TAG_INPUT_LENGTH) renameInput = it
+                        },
                         label = { Text("New tag name") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    if (willMerge && normalized != null) {
+                    if (willMerge) {
                         Text(
                             text = "#$normalized already exists — tags will be merged safely.",
                             style = MaterialTheme.typography.bodySmall,

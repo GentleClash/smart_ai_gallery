@@ -12,6 +12,7 @@ import com.smartgallery.core.storage.StorageProfileSummary
 import com.smartgallery.core.storage.StorageProfiler
 import com.smartgallery.core.storage.TrashOperationResult
 import com.smartgallery.core.tags.AddTagResult
+import com.smartgallery.core.tags.TagColorPalette
 import com.smartgallery.core.tags.TagNormalizer
 import com.smartgallery.data.local.dao.TagSummary
 import com.smartgallery.data.local.entity.ExifMetadata
@@ -78,6 +79,8 @@ data class GalleryUiState(
     val selectedFolders: Set<String> = emptySet(),
     val selectedTag: String? = null,
     val tagFeedbackMessage: String? = null,
+    val defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
+    val perTagColors: Map<String, String> = emptyMap(),
     val highlightedFileHash: String? = null,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
@@ -238,6 +241,8 @@ class GalleryViewModel(
                         ignoredFolders = prefs.ignoredFolders,
                         autoCheckUpdates = prefs.autoCheckUpdates,
                         smartSearchPromoDismissed = prefs.smartSearchPromoDismissed,
+                        defaultTagColorKey = prefs.defaultTagColorKey,
+                        perTagColors = prefs.perTagColors,
                         hasLoadedPreferences = true,
                         selectedFolder = it.selectedFolder?.takeIf { f -> f !in prefs.ignoredFolders },
                         activeAiModelId = prefs.activeAiModelId,
@@ -1138,6 +1143,28 @@ class GalleryViewModel(
         }
     }
 
+    fun setDefaultTagColorKey(colorKey: String) {
+        val clean = TagColorPalette.normalizeColorKey(colorKey)
+        updatePref(
+            transform = { it.copy(defaultTagColorKey = clean) },
+            persist = { setDefaultTagColorKey(clean) }
+        )
+    }
+
+    fun setTagColor(tagName: String, colorKey: String) {
+        val cleanTag = TagNormalizer.normalize(tagName) ?: return
+        val cleanKey = TagColorPalette.normalizeColorKey(colorKey)
+        updatePref(
+            transform = { state ->
+                val updated = state.perTagColors.toMutableMap()
+                if (cleanKey == TagColorPalette.DEFAULT_TAG_COLOR_KEY) updated.remove(cleanTag)
+                else updated[cleanTag] = cleanKey
+                state.copy(perTagColors = updated)
+            },
+            persist = { setTagColor(cleanTag, cleanKey) }
+        )
+    }
+
     fun renameManualTag(oldName: String, rawNewName: String) {
         viewModelScope.launch {
             val normalizedNew = repository.renameManualTag(oldName, rawNewName)
@@ -1145,9 +1172,23 @@ class GalleryViewModel(
                 showStatusMessage("Enter a valid tag name")
                 return@launch
             }
+            if (normalizedNew != oldName) {
+                appPreferences.renameTagColor(oldName, normalizedNew)
+            }
             _uiState.update { state ->
+                val updatedColors = if (normalizedNew != oldName && oldName in state.perTagColors) {
+                    state.perTagColors.toMutableMap().apply {
+                        val moved = remove(oldName)
+                        if (moved != null && normalizedNew !in this) {
+                            put(normalizedNew, moved)
+                        }
+                    }
+                } else {
+                    state.perTagColors
+                }
                 state.copy(
                     selectedTag = if (state.selectedTag == oldName) normalizedNew else state.selectedTag,
+                    perTagColors = updatedColors,
                     statusBannerMessage = if (normalizedNew == oldName) {
                         "Tag unchanged"
                     } else {
@@ -1162,9 +1203,11 @@ class GalleryViewModel(
     fun deleteManualTagGlobally(tagName: String) {
         viewModelScope.launch {
             repository.deleteManualTagGlobally(tagName)
+            appPreferences.removeTagColor(tagName)
             _uiState.update { state ->
                 state.copy(
                     selectedTag = if (state.selectedTag == tagName) null else state.selectedTag,
+                    perTagColors = state.perTagColors - tagName,
                     statusBannerMessage = "Deleted #$tagName",
                     statusBannerUndo = null
                 )
@@ -1174,9 +1217,15 @@ class GalleryViewModel(
 
     suspend fun searchMediaByTagPrefix(
         rawPrefix: String,
-        limit: Int = 300
+        limit: Int = TagNormalizer.MAX_TAG_SEARCH_RESULTS
     ): Pair<List<MediaFileEntity>, Map<String, List<String>>> =
         repository.searchMediaByTagPrefix(rawPrefix, limit)
+
+    suspend fun searchMediaByHashtagTokens(
+        tokens: List<String>,
+        limit: Int = TagNormalizer.MAX_TAG_SEARCH_RESULTS
+    ): Pair<List<MediaFileEntity>, Map<String, List<String>>> =
+        repository.searchMediaByHashtagTokens(tokens, limit)
 
     suspend fun resolveTagFilterHashes(
         mustTags: Set<String>,

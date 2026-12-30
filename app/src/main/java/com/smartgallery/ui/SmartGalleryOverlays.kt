@@ -52,7 +52,6 @@ import com.smartgallery.ui.theme.AppMotion
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.io.File
-import java.util.Locale
 
 /**
  * Floating Liquid Glass top and bottom bars. Kept mounted behind opaque [SearchOverlayScreen]
@@ -258,6 +257,7 @@ fun GallerySearchOverlayHost(
     var lastSearchMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
     var lastSearchTextSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var lastSearchTagPills by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lastSearchTagPrimaryNames by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var ocrResult by remember { mutableStateOf(UnifiedSearchResult()) }
 
     // Tag filter resolution (Must = AND, May = OR, intersected when both are present)
@@ -304,7 +304,7 @@ fun GallerySearchOverlayHost(
         else -> emptySet()
     }
 
-    // Tag prefix matches (used for both `#tag` exclusive mode and priority bucket #1 in normal queries)
+    // Tag matches (supports multi-hashtag `#goa #rec` AND mode + priority bucket #1 for normal queries)
     var tagMatchedMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
     var tagMatchedNames by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
 
@@ -323,7 +323,11 @@ fun GallerySearchOverlayHost(
             tagMatchedNames = emptyMap()
             return@LaunchedEffect
         }
-        val (rawMedia, rawTagMap) = viewModel.searchMediaByTagPrefix(q)
+        val hashtagTokens = TagNormalizer.parseHashtagQuery(q)
+        val (rawMedia, rawTagMap) = when {
+            hashtagTokens != null -> viewModel.searchMediaByHashtagTokens(hashtagTokens)
+            else -> viewModel.searchMediaByTagPrefix(q)
+        }
         val favoriteSet = if (uiState.activeTab == GalleryTab.FAVORITES) {
             favoriteMedia.mapTo(HashSet(favoriteMedia.size)) { it.fileHash }
         } else {
@@ -347,7 +351,6 @@ fun GallerySearchOverlayHost(
     var semanticLoadedCursor by remember { mutableIntStateOf(0) }
     var isLoadingMoreSemantic by remember { mutableStateOf(false) }
     var semanticError by remember { mutableStateOf<String?>(null) }
-    var activeSemanticVariantLabel by remember { mutableStateOf<String?>(null) }
     var isSemanticSearching by remember { mutableStateOf(false) }
     var semanticQueryGeneration by remember { mutableIntStateOf(0) }
 
@@ -361,14 +364,14 @@ fun GallerySearchOverlayHost(
         effectiveFilterHashes
     ) {
         val q = uiState.searchQuery.trim()
-        val isTagMode = q.startsWith("#")
+        val isTagMode = TagNormalizer.parseHashtagQuery(q) != null
         val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
         val app = context.applicationContext as? SmartGalleryApplication
         if (!inSearch || isAlbumNameSearch || isTagMode || q.isEmpty() || app == null) {
             ocrResult = UnifiedSearchResult()
             return@LaunchedEffect
         }
-        delay(120L)
+        delay(AiSearchDefaults.OCR_DEBOUNCE_MS)
         val folderScope = if (inFolderDetail) uiState.selectedFolder else null
         val favSet = if (uiState.activeTab == GalleryTab.FAVORITES) {
             favoriteMedia.mapTo(HashSet(favoriteMedia.size)) { it.fileHash }
@@ -405,7 +408,7 @@ fun GallerySearchOverlayHost(
     ) {
         val gen = ++semanticQueryGeneration
         val q = uiState.searchQuery.trim()
-        val isTagMode = q.startsWith("#")
+        val isTagMode = TagNormalizer.parseHashtagQuery(q) != null
         val variant = AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
         val clip = variant?.clipConfig
         val app = context.applicationContext as? SmartGalleryApplication
@@ -419,14 +422,12 @@ fun GallerySearchOverlayHost(
             semanticLoadedCursor = 0
             isLoadingMoreSemantic = false
             semanticError = null
-            activeSemanticVariantLabel = null
             isSemanticSearching = false
             return@LaunchedEffect
         }
-        delay(450L)
+        delay(AiSearchDefaults.SEMANTIC_DEBOUNCE_MS)
         isSemanticSearching = true
         semanticError = null
-        activeSemanticVariantLabel = variant.variantLabel
         val backend = if (BuildConfig.IS_DEV_BUILD) {
             OrtBackend.entries.firstOrNull { it.name == uiState.aiTextBackend }
                 ?: clip.fixedTextBackend
@@ -527,27 +528,16 @@ fun GallerySearchOverlayHost(
         smartSearchEnabled,
         isSemanticSearching,
         semanticError,
-        visibleSemanticHits,
-        visibleRankedCount,
-        activeSemanticVariantLabel
+        visibleRankedCount
     ) {
         if (!smartSearchEnabled) return@remember null
-        val label = activeSemanticVariantLabel
         when {
-            isSemanticSearching -> if (BuildConfig.IS_DEV_BUILD) "AI search…" else "Smart search…"
-            semanticError != null && BuildConfig.IS_DEV_BUILD -> "AI search error: $semanticError"
-            label != null && BuildConfig.IS_DEV_BUILD && visibleRankedCount > 0 -> {
-                val topScore = visibleSemanticHits.firstOrNull()?.score?.let {
-                    String.format(Locale.US, "%.3f", it)
-                } ?: "—"
-                "AI search ($label): $visibleRankedCount match(es), top $topScore"
+            isSemanticSearching -> "Smart search…"
+            semanticError != null && BuildConfig.IS_DEV_BUILD -> "Smart search error: $semanticError"
+            visibleRankedCount > 0 -> {
+                val noun = if (visibleRankedCount == 1) "match" else "matches"
+                "Smart search: $visibleRankedCount $noun"
             }
-            label != null && BuildConfig.IS_DEV_BUILD -> {
-                val minLabel = String.format(Locale.US, "%.2f", AiSearchDefaults.MIN_SEMANTIC_SCORE)
-                "AI search ($label): 0 matches ≥ $minLabel"
-            }
-            visibleRankedCount > 0 ->
-                "Smart search: $visibleRankedCount match(es)"
             else -> null
         }
     }
@@ -570,7 +560,7 @@ fun GallerySearchOverlayHost(
     if (inSearch) {
         val q = uiState.searchQuery.trim()
         val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
-        val isTagMode = !isAlbumNameSearch && q.startsWith("#")
+        val isTagMode = !isAlbumNameSearch && TagNormalizer.parseHashtagQuery(q) != null
         lastSearchQuery = uiState.searchQuery
         lastSearchIsAlbumName = isAlbumNameSearch
         lastSearchIsTagMode = isTagMode
@@ -591,7 +581,7 @@ fun GallerySearchOverlayHost(
         } else {
             ocrResult.textMatchSnippets
         }
-        lastSearchTagPills = remember(
+        val pillPair = remember(
             isAlbumNameSearch,
             q,
             isFilterActive,
@@ -599,26 +589,31 @@ fun GallerySearchOverlayHost(
             zeroTextFilterTags
         ) {
             if (isAlbumNameSearch) {
-                emptyMap()
+                emptyMap<String, String>() to emptyMap<String, String>()
             } else {
-                val merged = LinkedHashMap<String, String>()
-                if (q.isEmpty() && isFilterActive) {
+                val labels = LinkedHashMap<String, String>()
+                val primaries = LinkedHashMap<String, String>()
+                if (isFilterActive) {
                     zeroTextFilterTags.forEach { (hash, tags) ->
-                        TagNormalizer.formatPillLabel(tags)?.let { merged[hash] = it }
-                    }
-                } else {
-                    if (isFilterActive) {
-                        zeroTextFilterTags.forEach { (hash, tags) ->
-                            TagNormalizer.formatPillLabel(tags)?.let { merged[hash] = it }
+                        TagNormalizer.formatPillLabel(tags)?.let {
+                            labels[hash] = it
+                            primaries[hash] = tags.first()
                         }
                     }
+                }
+                if (q.isNotEmpty()) {
                     tagMatchedNames.forEach { (hash, tags) ->
-                        TagNormalizer.formatPillLabel(tags)?.let { merged[hash] = it }
+                        TagNormalizer.formatPillLabel(tags)?.let {
+                            labels[hash] = it
+                            primaries[hash] = tags.first()
+                        }
                     }
                 }
-                merged
+                labels to primaries
             }
         }
+        lastSearchTagPills = pillPair.first
+        lastSearchTagPrimaryNames = pillPair.second
         lastSearchMedia = remember(
             uiState.activeTab,
             uiState.selectedFolder,
@@ -748,6 +743,9 @@ fun GallerySearchOverlayHost(
             statusHint = combinedHint,
             textMatchSnippets = lastSearchTextSnippets,
             tagPillLabels = lastSearchTagPills,
+            tagPillPrimaryTags = lastSearchTagPrimaryNames,
+            perTagColors = uiState.perTagColors,
+            defaultTagColorKey = uiState.defaultTagColorKey,
             onQueryChange = { viewModel.updateSearchQuery(it) },
             onSubmitQuery = { query ->
                 if (uiState.activeTab == GalleryTab.TIMELINE) {
@@ -785,6 +783,8 @@ fun GallerySearchOverlayHost(
             allTags = tagSummaries,
             initialMustTags = mustFilterTags,
             initialMayTags = mayFilterTags,
+            perTagColors = uiState.perTagColors,
+            defaultTagColorKey = uiState.defaultTagColorKey,
             onApply = { must, may ->
                 onApplyTagFilters(must, may)
                 onDismissFilterSheet()

@@ -12,4 +12,6 @@ object AiSearchDefaults {
     const val SEMANTIC_PAGE_SIZE = 24
     const val MAX_OCR_RESULTS = 100
     const val SNIPPET_MAX_LEN = 48
+    const val OCR_DEBOUNCE_MS = 120L
+    const val SEMANTIC_DEBOUNCE_MS = 450L
 }

@@ -129,6 +129,9 @@ fun PinchZoomMediaGrid(
     onMediaLoadError: ((MediaFileEntity) -> Unit)? = null,
     textMatchSnippets: Map<String, String> = emptyMap(),
     tagPillLabels: Map<String, String> = emptyMap(),
+    tagPillPrimaryTags: Map<String, String> = emptyMap(),
+    perTagColors: Map<String, String> = emptyMap(),
+    defaultTagColorKey: String = com.smartgallery.core.tags.TagColorPalette.DEFAULT_TAG_COLOR_KEY,
     topContentPadding: androidx.compose.ui.unit.Dp = 0.dp,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     emptyTitle: String = "No photos or videos yet",
@@ -387,6 +390,9 @@ fun PinchZoomMediaGrid(
                                     isSelected = isSelected,
                                     textMatchSnippet = textMatchSnippets[entry.media.fileHash],
                                     tagPillLabel = tagPillLabels[entry.media.fileHash],
+                                    tagPillPrimaryTag = tagPillPrimaryTags[entry.media.fileHash],
+                                    perTagColors = perTagColors,
+                                    defaultTagColorKey = defaultTagColorKey,
                                     showSnippetLabel = currentColumns <= 3,
                                     onClick = {
                                         if (currentSelectionMode && currentOnSelectionChanged != null) {
@@ -770,6 +776,9 @@ private fun MediaGridCell(
     isSelected: Boolean,
     textMatchSnippet: String? = null,
     tagPillLabel: String? = null,
+    tagPillPrimaryTag: String? = null,
+    perTagColors: Map<String, String> = emptyMap(),
+    defaultTagColorKey: String = com.smartgallery.core.tags.TagColorPalette.DEFAULT_TAG_COLOR_KEY,
     showSnippetLabel: Boolean = true,
     onClick: () -> Unit,
     onLoadError: (() -> Unit)? = null
@@ -856,22 +865,15 @@ private fun MediaGridCell(
             }
         } else if (!tagPillLabel.isNullOrBlank()) {
             val endReserve = if (isVideo || media.isMotionPhoto == 1) 28.dp else 4.dp
-            Row(
+            TagOverlayPill(
+                primaryTagName = tagPillPrimaryTag,
+                label = tagPillLabel,
+                perTagColors = perTagColors,
+                defaultColorKey = defaultTagColorKey,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 4.dp, top = 4.dp, end = endReserve)
-                    .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(8.dp))
-                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = tagPillLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            )
         }
 
         if (isVideo) {

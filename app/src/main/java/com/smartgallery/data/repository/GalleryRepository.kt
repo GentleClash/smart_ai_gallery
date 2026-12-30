@@ -661,7 +661,7 @@ class GalleryRepository(
      */
     suspend fun searchMediaByTagPrefix(
         rawPrefix: String,
-        limit: Int = 300
+        limit: Int = TagNormalizer.MAX_TAG_SEARCH_RESULTS
     ): Pair<List<MediaFileEntity>, Map<String, List<String>>> = withContext(Dispatchers.IO) {
         val prefix = TagNormalizer.normalizePrefix(rawPrefix) ?: return@withContext emptyList<MediaFileEntity>() to emptyMap()
         val exactHashes = tagDao.getPublicHashesForExactTag(prefix)
@@ -682,6 +682,62 @@ class GalleryRepository(
         }.mapValues { (_, tags) ->
             // Show exact match first in the pill
             tags.sortedBy { if (it == prefix) 0 else 1 }
+        }
+        orderedMedia to matchedTags
+    }
+
+    /**
+     * Resolves multi-hashtag queries (`#goa #rec`) using AND semantics:
+     * - 1 token: exact + prefix match (same as [searchMediaByTagPrefix])
+     * - 2+ tokens: exact-match all completed earlier tokens and prefix-match the final token,
+     *   intersecting all sets while keeping exact matches on the final token first.
+     */
+    suspend fun searchMediaByHashtagTokens(
+        tokens: List<String>,
+        limit: Int = TagNormalizer.MAX_TAG_SEARCH_RESULTS
+    ): Pair<List<MediaFileEntity>, Map<String, List<String>>> = withContext(Dispatchers.IO) {
+        val cleanTokens = tokens
+            .mapNotNull { TagNormalizer.normalizePrefix(it) }
+            .take(TagNormalizer.MAX_FILTER_TAGS_PER_BUCKET)
+        if (cleanTokens.isEmpty()) return@withContext emptyList<MediaFileEntity>() to emptyMap()
+        if (cleanTokens.size == 1) {
+            return@withContext searchMediaByTagPrefix(cleanTokens[0], limit)
+        }
+
+        val completed = cleanTokens.dropLast(1).distinct()
+        val lastToken = cleanTokens.last()
+        val completedHashes = tagDao.getHashesMatchingMustTags(completed, completed.size).toSet()
+        if (completedHashes.isEmpty()) return@withContext emptyList<MediaFileEntity>() to emptyMap()
+
+        val lastExact = tagDao.getPublicHashesForExactTag(lastToken)
+        val lastPrefix = tagDao.getPublicHashesByTagPrefix(
+            escapedPrefix = TagNormalizer.escapeLikePrefix(lastToken),
+            limit = limit
+        )
+        val orderedHashes = LinkedHashSet<String>()
+        for (h in lastExact) {
+            if (h in completedHashes) orderedHashes.add(h)
+        }
+        for (h in lastPrefix) {
+            if (h in completedHashes) orderedHashes.add(h)
+            if (orderedHashes.size >= limit) break
+        }
+        val finalHashes = orderedHashes.take(limit)
+        if (finalHashes.isEmpty()) return@withContext emptyList<MediaFileEntity>() to emptyMap()
+
+        val mediaByHash = fetchPublicMediaByHashesChunked(finalHashes).associateBy { it.fileHash }
+        val orderedMedia = finalHashes.mapNotNull { mediaByHash[it] }
+        val completedSet = completed.toSet()
+        val matchedTags = fetchTagNamesChunked(orderedMedia.map { it.fileHash }) { tagName ->
+            tagName in completedSet || tagName.startsWith(lastToken)
+        }.mapValues { (_, tags) ->
+            tags.sortedBy {
+                when {
+                    it == lastToken -> 0
+                    it in completedSet -> 1
+                    else -> 2
+                }
+            }
         }
         orderedMedia to matchedTags
     }

@@ -134,6 +134,8 @@ fun DeepZoomMediaViewer(
     onIndexForSmartSearch: ((MediaFileEntity) -> Unit)? = null,
     activeMediaTags: List<MediaTagEntity> = emptyList(),
     allTagSummaries: List<TagSummary> = emptyList(),
+    perTagColors: Map<String, String> = emptyMap(),
+    defaultTagColorKey: String = com.smartgallery.core.tags.TagColorPalette.DEFAULT_TAG_COLOR_KEY,
     tagFeedbackMessage: String? = null,
     onAddTag: ((MediaFileEntity, String) -> Unit)? = null,
     onRemoveTag: ((MediaFileEntity, String) -> Unit)? = null,
@@ -615,6 +617,8 @@ fun DeepZoomMediaViewer(
                         allTagSummaries = allTagSummaries,
                         onAddTag = { raw -> onAddTag(media, raw) },
                         onRemoveTag = { tagName -> onRemoveTag(media, tagName) },
+                        perTagColors = perTagColors,
+                        defaultTagColorKey = defaultTagColorKey,
                         feedbackMessage = tagFeedbackMessage
                     )
                 } else if (exifMetadata.tags.isNotEmpty()) {

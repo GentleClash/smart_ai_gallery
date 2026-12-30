@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Label
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
@@ -59,8 +60,11 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.smartgallery.BuildConfig
+import com.smartgallery.core.tags.TagColorPalette
 import com.smartgallery.ui.components.LibraryRowCard
 import com.smartgallery.ui.components.PermissionRow
+import com.smartgallery.ui.components.TagChip
+import com.smartgallery.ui.components.TagColorSwatchRow
 
 
 private data class SearchableSettingItem(
@@ -117,6 +121,9 @@ fun SettingsContent(
     searchActive: Boolean,
     searchQuery: String,
     liquidGlassEnabled: Boolean,
+    defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
+    onDefaultTagColorChanged: (String) -> Unit = {},
+    onOpenTags: () -> Unit = {},
     onAutoLockChanged: (Boolean) -> Unit,
     onDefaultColumnsChanged: (Int) -> Unit,
     onOpenIgnoredAlbums: () -> Unit,
@@ -147,7 +154,8 @@ fun SettingsContent(
             liquidGlassEnabled,
             hasAllFiles,
             hasManageMedia,
-            defaultGridColumns
+            defaultGridColumns,
+            defaultTagColorKey
         ) {
             listOf(
                 SearchableSettingItem(
@@ -245,6 +253,22 @@ fun SettingsContent(
                     icon = Icons.Default.PhotoLibrary,
                     keywords = "grid columns layout size",
                     onClick = { onDefaultColumnsChanged(if (defaultGridColumns >= 5) 2 else defaultGridColumns + 1) }
+                ),
+                SearchableSettingItem(
+                    title = "Default tag color",
+                    subtitle = "Currently ${TagColorPalette.swatchLabel(defaultTagColorKey)}",
+                    section = "Tag appearance",
+                    icon = Icons.AutoMirrored.Filled.Label,
+                    keywords = "tag color badge palette appearance default swatch",
+                    onClick = onOpenTags
+                ),
+                SearchableSettingItem(
+                    title = "Customize individual tag colors",
+                    subtitle = "Set custom colors or rename tags in Library → Tags",
+                    section = "Tag appearance",
+                    icon = Icons.Default.Palette,
+                    keywords = "tag color individual customize palette label",
+                    onClick = onOpenTags
                 ),
                 SearchableSettingItem(
                     title = "Storage & cache",
@@ -489,6 +513,54 @@ fun SettingsContent(
                 }
             }
         }
+
+        Text(
+            text = "Tag appearance",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = "Default tag color",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = TagColorPalette.swatchLabel(defaultTagColorKey),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TagChip(
+                        tagName = "sample",
+                        perTagColors = emptyMap(),
+                        defaultColorKey = defaultTagColorKey
+                    )
+                }
+                TagColorSwatchRow(
+                    selectedKey = defaultTagColorKey,
+                    onSelectKey = onDefaultTagColorChanged
+                )
+            }
+        }
+        LibraryRowCard(
+            icon = Icons.AutoMirrored.Filled.Label,
+            title = "Customize individual tag colors",
+            subtitle = "Open Library → Tags to override colors for specific tags",
+            onClick = onOpenTags
+        )
 
         Text(
             text = "Storage",

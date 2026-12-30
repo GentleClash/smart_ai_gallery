@@ -9,6 +9,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.smartgallery.core.tags.TagColorPalette
+import com.smartgallery.core.tags.TagNormalizer
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -85,6 +87,8 @@ data class AppSettingsState(
     val ignoredFolders: Set<String> = emptySet(),
     val autoCheckUpdates: Boolean = true,
     val smartSearchPromoDismissed: Boolean = false,
+    val defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
+    val perTagColors: Map<String, String> = emptyMap(),
     val activeAiModelId: String? = null,
     val aiIndexingScheduleMode: String = "IDLE_CHARGING",
     val aiVisionBackend: String = "DEFAULT_CPU",
@@ -125,6 +129,8 @@ data class ExportedAppSettings(
     val hideBarsOnScroll: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val ignoredFolders: List<String> = emptyList(),
+    val defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
+    val perTagColors: Map<String, String> = emptyMap(),
     val liquidGlass: ExportedLiquidGlassSettings = ExportedLiquidGlassSettings()
 )
 
@@ -159,6 +165,8 @@ class AppPreferences(private val context: Context) {
         private val KEY_IGNORED_FOLDERS = stringPreferencesKey("ignored_folders")
         private val KEY_AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         private val KEY_SMART_SEARCH_PROMO_DISMISSED = booleanPreferencesKey("smart_search_promo_dismissed")
+        private val KEY_DEFAULT_TAG_COLOR_KEY = stringPreferencesKey("default_tag_color_key")
+        private val KEY_PER_TAG_COLORS = stringPreferencesKey("per_tag_colors_json")
         private val KEY_MOTION_PHOTO_BACKFILL_V1 = booleanPreferencesKey("motion_photo_backfill_v1")
         private val KEY_ACTIVE_AI_MODEL_ID = stringPreferencesKey("active_ai_model_id")
         private val KEY_AI_INDEX_SCHEDULE_MODE = stringPreferencesKey("ai_index_schedule_mode")
@@ -204,6 +212,14 @@ class AppPreferences(private val context: Context) {
                 .sortedWith(String.CASE_INSENSITIVE_ORDER)
                 .toSet()
         }
+        val rawDefaultTagColor = prefs[KEY_DEFAULT_TAG_COLOR_KEY]
+        val parsedDefaultTagColor = TagColorPalette.normalizeColorKey(rawDefaultTagColor)
+        val rawPerTagColors = prefs[KEY_PER_TAG_COLORS]
+        val parsedPerTagColors = sanitizeTagColors(
+            if (rawPerTagColors.isNullOrBlank()) emptyMap()
+            else runCatching { json.decodeFromString<Map<String, String>>(rawPerTagColors) }
+                .getOrDefault(emptyMap())
+        )
         AppSettingsState(
             autoLockVaultOnMinimize = prefs[KEY_AUTO_LOCK_VAULT] ?: true,
             defaultGridColumns = (prefs[KEY_DEFAULT_COLUMNS] ?: 3).coerceIn(2, 6),
@@ -230,6 +246,8 @@ class AppPreferences(private val context: Context) {
             ignoredFolders = parsedIgnored,
             autoCheckUpdates = prefs[KEY_AUTO_CHECK_UPDATES] ?: true,
             smartSearchPromoDismissed = prefs[KEY_SMART_SEARCH_PROMO_DISMISSED] ?: false,
+            defaultTagColorKey = parsedDefaultTagColor,
+            perTagColors = parsedPerTagColors,
             activeAiModelId = prefs[KEY_ACTIVE_AI_MODEL_ID]?.takeIf { it.isNotBlank() },
             aiIndexingScheduleMode = prefs[KEY_AI_INDEX_SCHEDULE_MODE] ?: "IDLE_CHARGING",
             aiVisionBackend = prefs[KEY_AI_VISION_BACKEND] ?: "DEFAULT_CPU",
@@ -237,6 +255,19 @@ class AppPreferences(private val context: Context) {
             aiVisionOptProfile = prefs[KEY_AI_VISION_OPT_PROFILE] ?: "NO_OPT_NO_ARENA",
             aiTextOptProfile = prefs[KEY_AI_TEXT_OPT_PROFILE] ?: "BASIC_OPT"
         )
+    }
+
+    private fun sanitizeTagColors(raw: Map<String, String>): Map<String, String> {
+        if (raw.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, String>()
+        raw.forEach { (tag, key) ->
+            val cleanTag = TagNormalizer.normalize(tag) ?: return@forEach
+            val cleanKey = TagColorPalette.normalizeColorKey(key)
+            if (cleanKey != TagColorPalette.DEFAULT_TAG_COLOR_KEY) {
+                result[cleanTag] = cleanKey
+            }
+        }
+        return result
     }
 
     suspend fun exportSettingsJson(): String {
@@ -251,6 +282,8 @@ class AppPreferences(private val context: Context) {
             hideBarsOnScroll = current.hideBarsOnScroll,
             autoCheckUpdates = current.autoCheckUpdates,
             ignoredFolders = current.ignoredFolders.sortedWith(String.CASE_INSENSITIVE_ORDER),
+            defaultTagColorKey = TagColorPalette.normalizeColorKey(current.defaultTagColorKey),
+            perTagColors = sanitizeTagColors(current.perTagColors),
             liquidGlass = ExportedLiquidGlassSettings(
                 enabled = lg.enabled,
                 quality = lg.quality.name,
@@ -301,6 +334,8 @@ class AppPreferences(private val context: Context) {
             .filter { it.isNotEmpty() }
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
             .toSet()
+        val defaultTagKey = TagColorPalette.normalizeColorKey(parsed.defaultTagColorKey)
+        val perTagClean = sanitizeTagColors(parsed.perTagColors)
 
         context.appSettingsDataStore.edit { prefs ->
             prefs[KEY_AUTO_LOCK_VAULT] = parsed.autoLockVaultOnMinimize
@@ -310,6 +345,8 @@ class AppPreferences(private val context: Context) {
             prefs[KEY_HIDE_BARS_ON_SCROLL] = parsed.hideBarsOnScroll
             prefs[KEY_AUTO_CHECK_UPDATES] = parsed.autoCheckUpdates
             prefs[KEY_IGNORED_FOLDERS] = json.encodeToString(ignoredClean.toList())
+            prefs[KEY_DEFAULT_TAG_COLOR_KEY] = defaultTagKey
+            prefs[KEY_PER_TAG_COLORS] = json.encodeToString(perTagClean)
             prefs[KEY_LIQUID_GLASS_ENABLED] = lg.enabled
             prefs[KEY_LIQUID_GLASS_QUALITY] = lg.quality.name
             prefs[KEY_LG_TINT_COLOR] = lg.tintColorHex
@@ -334,7 +371,9 @@ class AppPreferences(private val context: Context) {
             hideBarsOnScroll = parsed.hideBarsOnScroll,
             liquidGlass = lg,
             ignoredFolders = ignoredClean,
-            autoCheckUpdates = parsed.autoCheckUpdates
+            autoCheckUpdates = parsed.autoCheckUpdates,
+            defaultTagColorKey = defaultTagKey,
+            perTagColors = perTagClean
         )
     }
 
@@ -412,6 +451,63 @@ class AppPreferences(private val context: Context) {
             .filter { it.isNotEmpty() }
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
         writePref(KEY_IGNORED_FOLDERS, json.encodeToString(clean))
+    }
+
+    suspend fun setDefaultTagColorKey(key: String) =
+        writePref(KEY_DEFAULT_TAG_COLOR_KEY, TagColorPalette.normalizeColorKey(key))
+
+    suspend fun setTagColor(tagName: String, colorKey: String) {
+        val cleanTag = TagNormalizer.normalize(tagName) ?: return
+        val cleanKey = TagColorPalette.normalizeColorKey(colorKey)
+        context.appSettingsDataStore.edit { prefs ->
+            val current = prefs[KEY_PER_TAG_COLORS]
+                ?.takeIf { it.isNotBlank() }
+                ?.let { runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull() }
+                .orEmpty()
+                .let(::sanitizeTagColors)
+                .toMutableMap()
+            if (cleanKey == TagColorPalette.DEFAULT_TAG_COLOR_KEY) {
+                current.remove(cleanTag)
+            } else {
+                current[cleanTag] = cleanKey
+            }
+            prefs[KEY_PER_TAG_COLORS] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun renameTagColor(oldName: String, newName: String) {
+        val cleanOld = TagNormalizer.normalize(oldName) ?: return
+        val cleanNew = TagNormalizer.normalize(newName) ?: return
+        if (cleanOld == cleanNew) return
+        context.appSettingsDataStore.edit { prefs ->
+            val raw = prefs[KEY_PER_TAG_COLORS]?.takeIf { it.isNotBlank() } ?: return@edit
+            val current = runCatching { json.decodeFromString<Map<String, String>>(raw) }
+                .getOrNull()
+                ?.let(::sanitizeTagColors)
+                ?.toMutableMap()
+                ?: return@edit
+            val oldColor = current.remove(cleanOld) ?: return@edit
+            // Preserve the destination tag's own color if merging into one that already has an override
+            if (cleanNew !in current) {
+                current[cleanNew] = oldColor
+            }
+            prefs[KEY_PER_TAG_COLORS] = json.encodeToString(current)
+        }
+    }
+
+    suspend fun removeTagColor(tagName: String) {
+        val cleanTag = TagNormalizer.normalize(tagName) ?: return
+        context.appSettingsDataStore.edit { prefs ->
+            val raw = prefs[KEY_PER_TAG_COLORS]?.takeIf { it.isNotBlank() } ?: return@edit
+            val current = runCatching { json.decodeFromString<Map<String, String>>(raw) }
+                .getOrNull()
+                ?.let(::sanitizeTagColors)
+                ?.toMutableMap()
+                ?: return@edit
+            if (current.remove(cleanTag) != null) {
+                prefs[KEY_PER_TAG_COLORS] = json.encodeToString(current)
+            }
+        }
     }
 
     suspend fun setAutoCheckUpdates(enabled: Boolean) = writePref(KEY_AUTO_CHECK_UPDATES, enabled)

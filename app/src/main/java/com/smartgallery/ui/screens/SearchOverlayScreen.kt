@@ -36,6 +36,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -47,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -58,6 +60,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.settings.UiSurfaceConfig
+import com.smartgallery.core.tags.TagColorPalette
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
 import com.smartgallery.ui.components.BarActionSpec
@@ -101,6 +104,9 @@ fun SearchOverlayScreen(
     statusHint: String? = null,
     textMatchSnippets: Map<String, String> = emptyMap(),
     tagPillLabels: Map<String, String> = emptyMap(),
+    tagPillPrimaryTags: Map<String, String> = emptyMap(),
+    perTagColors: Map<String, String> = emptyMap(),
+    defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onRemoveRecent: (String) -> Unit,
@@ -239,29 +245,52 @@ fun SearchOverlayScreen(
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)
                             .padding(bottom = 8.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         if (showSmartSearchToggle) {
-                            FilterChip(
-                                selected = smartSearchEnabled,
-                                onClick = onToggleSmartSearch,
-                                enabled = !isTagMode,
-                                label = { Text("Smart Search") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.AutoAwesome,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
+                            val toggleAlpha = if (isTagMode) 0.45f else 1f
+                            val tintColor = if (smartSearchEnabled && !isTagMode) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.alpha(toggleAlpha)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = tintColor,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "Smart Search",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = if (smartSearchEnabled && !isTagMode) {
+                                        MaterialTheme.colorScheme.onSurface
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    maxLines = 1
+                                )
+                                Switch(
+                                    checked = smartSearchEnabled,
+                                    onCheckedChange = { if (!isTagMode) onToggleSmartSearch() },
+                                    enabled = !isTagMode,
+                                    modifier = Modifier.scale(0.82f)
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.weight(1f))
                         if (isTagMode) {
                             Text(
                                 text = "Tags only",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1
                             )
                         } else if (isFilterActive) {
                             FilterChip(
@@ -378,6 +407,9 @@ fun SearchOverlayScreen(
                             onSelectionChanged = onMediaSelectionChanged,
                             textMatchSnippets = textMatchSnippets,
                             tagPillLabels = tagPillLabels,
+                            tagPillPrimaryTags = tagPillPrimaryTags,
+                            perTagColors = perTagColors,
+                            defaultTagColorKey = defaultTagColorKey,
                             topContentPadding = 4.dp,
                             bottomContentPadding = 16.dp,
                             emptyTitle = "No results",
