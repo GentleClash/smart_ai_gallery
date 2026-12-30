@@ -117,7 +117,7 @@ data class ExportedLiquidGlassSettings(
 
 /**
  * Portable JSON backup format for app preferences (excludes private keys, Vault PIN,
- * search history, one-time prompts, and AI model state).
+ * search history, one-time prompts, per-tag color overrides, and AI model state).
  */
 @Serializable
 data class ExportedAppSettings(
@@ -130,7 +130,6 @@ data class ExportedAppSettings(
     val autoCheckUpdates: Boolean = true,
     val ignoredFolders: List<String> = emptyList(),
     val defaultTagColorKey: String = TagColorPalette.DEFAULT_TAG_COLOR_KEY,
-    val perTagColors: Map<String, String> = emptyMap(),
     val liquidGlass: ExportedLiquidGlassSettings = ExportedLiquidGlassSettings()
 )
 
@@ -283,7 +282,6 @@ class AppPreferences(private val context: Context) {
             autoCheckUpdates = current.autoCheckUpdates,
             ignoredFolders = current.ignoredFolders.sortedWith(String.CASE_INSENSITIVE_ORDER),
             defaultTagColorKey = TagColorPalette.normalizeColorKey(current.defaultTagColorKey),
-            perTagColors = sanitizeTagColors(current.perTagColors),
             liquidGlass = ExportedLiquidGlassSettings(
                 enabled = lg.enabled,
                 quality = lg.quality.name,
@@ -335,9 +333,15 @@ class AppPreferences(private val context: Context) {
             .sortedWith(String.CASE_INSENSITIVE_ORDER)
             .toSet()
         val defaultTagKey = TagColorPalette.normalizeColorKey(parsed.defaultTagColorKey)
-        val perTagClean = sanitizeTagColors(parsed.perTagColors)
+        var preservedPerTagColors: Map<String, String> = emptyMap()
 
         context.appSettingsDataStore.edit { prefs ->
+            preservedPerTagColors = sanitizeTagColors(
+                prefs[KEY_PER_TAG_COLORS]
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { runCatching { json.decodeFromString<Map<String, String>>(it) }.getOrNull() }
+                    .orEmpty()
+            )
             prefs[KEY_AUTO_LOCK_VAULT] = parsed.autoLockVaultOnMinimize
             prefs[KEY_DEFAULT_COLUMNS] = cols
             prefs[KEY_THEME_MODE] = parsedTheme.name
@@ -346,7 +350,6 @@ class AppPreferences(private val context: Context) {
             prefs[KEY_AUTO_CHECK_UPDATES] = parsed.autoCheckUpdates
             prefs[KEY_IGNORED_FOLDERS] = json.encodeToString(ignoredClean.toList())
             prefs[KEY_DEFAULT_TAG_COLOR_KEY] = defaultTagKey
-            prefs[KEY_PER_TAG_COLORS] = json.encodeToString(perTagClean)
             prefs[KEY_LIQUID_GLASS_ENABLED] = lg.enabled
             prefs[KEY_LIQUID_GLASS_QUALITY] = lg.quality.name
             prefs[KEY_LG_TINT_COLOR] = lg.tintColorHex
@@ -373,7 +376,7 @@ class AppPreferences(private val context: Context) {
             ignoredFolders = ignoredClean,
             autoCheckUpdates = parsed.autoCheckUpdates,
             defaultTagColorKey = defaultTagKey,
-            perTagColors = perTagClean
+            perTagColors = preservedPerTagColors
         )
     }
 
