@@ -36,6 +36,7 @@ class SemanticSearchEngine(
         optProfile: OrtOptProfile,
         maxHits: Int = AiSearchDefaults.MAX_SEMANTIC_HITS,
         minScore: Float = 0.0f,
+        relativeCutoff: Float = AiSearchDefaults.SEMANTIC_RELATIVE_CUTOFF,
         folderName: String? = null,
         ignoredFolders: Set<String> = emptySet()
     ): List<RankedSemanticHit> = withContext(Dispatchers.IO) {
@@ -73,7 +74,14 @@ class SemanticSearchEngine(
         }
         if (scored.isEmpty()) return@withContext emptyList()
         scored.sortByDescending { it.score }
-        scored.take(maxHits.coerceAtLeast(1))
+        val effectiveMin = if (relativeCutoff > 0f) {
+            maxOf(minScore, scored[0].score - relativeCutoff)
+        } else {
+            minScore
+        }
+        scored
+            .filter { it.score >= effectiveMin }
+            .take(maxHits.coerceAtLeast(1))
     }
 
     /**

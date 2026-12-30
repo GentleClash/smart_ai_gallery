@@ -239,7 +239,8 @@ class UnifiedSearchCoordinator(
         folderName: String? = null,
         ignoredFolders: Set<String> = emptySet(),
         maxHits: Int = AiSearchDefaults.MAX_SEMANTIC_HITS,
-        minScore: Float = AiSearchDefaults.MIN_SEMANTIC_SCORE
+        minScore: Float = AiSearchDefaults.MIN_SEMANTIC_SCORE,
+        relativeCutoff: Float = AiSearchDefaults.SEMANTIC_RELATIVE_CUTOFF
     ): Pair<List<RankedSemanticHit>, String?> = withContext(Dispatchers.IO) {
         val trimmed = query.trim()
         if (trimmed.length < 2 || !pluginManager.isVariantInstalledQuick(clipVariant)) {
@@ -256,6 +257,7 @@ class UnifiedSearchCoordinator(
                 optProfile = clipOptProfile,
                 maxHits = maxHits,
                 minScore = minScore,
+                relativeCutoff = relativeCutoff,
                 folderName = folderName,
                 ignoredFolders = ignoredFolders
             ) to null

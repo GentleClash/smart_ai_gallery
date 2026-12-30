@@ -14,11 +14,16 @@ import com.smartgallery.core.storage.TrashManager
 import com.smartgallery.core.storage.TrashOperationResult
 import com.smartgallery.core.storage.VaultManager
 import com.smartgallery.core.storage.moveFileSafely
+import com.smartgallery.core.tags.AddTagResult
+import com.smartgallery.core.tags.TagNormalizer
 import com.smartgallery.data.local.SmartGalleryDatabase
 import com.smartgallery.data.local.dao.GalleryDao
+import com.smartgallery.data.local.dao.TagDao
+import com.smartgallery.data.local.dao.TagSummary
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
+import com.smartgallery.data.local.entity.MediaTagEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -46,7 +51,8 @@ class GalleryRepository(
     private val dao: GalleryDao = database.galleryDao(),
     private val trashManager: TrashManager = TrashManager(context, dao),
     private val appPreferences: AppPreferences? = null,
-    private val vaultManager: VaultManager = VaultManager(context, dao)
+    private val vaultManager: VaultManager = VaultManager(context, dao),
+    private val tagDao: TagDao = database.tagDao()
 ) {
 
     private companion object {
@@ -589,6 +595,178 @@ class GalleryRepository(
 
     suspend fun inspectExifMetadata(fileHash: String): ExifMetadata? =
         ExifMetadataReader.inspect(dao, fileHash)
+
+    // =========================================================================
+    // Manual Tags (media_tags.tag_category = 1, max 6 manual tags per image)
+    // =========================================================================
+
+    fun observeTagsForFile(fileHash: String): Flow<List<MediaTagEntity>> =
+        tagDao.observeTagsForFile(fileHash)
+
+    fun observeManualTagSummaries(): Flow<List<TagSummary>> =
+        tagDao.observeTagSummaries(TagNormalizer.MANUAL_TAG_CATEGORY).conflate()
+
+    fun observePublicMediaForTag(tagName: String): Flow<List<MediaFileEntity>> {
+        val normalized = TagNormalizer.normalize(tagName) ?: return kotlinx.coroutines.flow.flowOf(emptyList())
+        return mediaAndTagsMutations
+            .onStart { emit(SEARCH_INITIAL_EMIT) }
+            .map { tagDao.getPublicMediaForTag(normalized) }
+            .flowOn(Dispatchers.IO)
+    }
+
+    suspend fun addManualTag(fileHash: String, rawTag: String): AddTagResult = withContext(Dispatchers.IO) {
+        val normalized = TagNormalizer.normalize(rawTag) ?: return@withContext AddTagResult.Invalid
+        database.withTransaction {
+            val existingManual = tagDao.getTagsForFileByCategory(
+                fileHash = fileHash,
+                category = TagNormalizer.MANUAL_TAG_CATEGORY
+            )
+            if (existingManual.any { it.tagName == normalized }) {
+                return@withTransaction AddTagResult.AlreadyExists(normalized)
+            }
+            if (existingManual.size >= TagNormalizer.MAX_MANUAL_TAGS_PER_IMAGE) {
+                return@withTransaction AddTagResult.LimitReached
+            }
+            val rowId = tagDao.insertTagIgnore(
+                MediaTagEntity(
+                    fileHash = fileHash,
+                    tagName = normalized,
+                    tagCategory = TagNormalizer.MANUAL_TAG_CATEGORY,
+                    confidence = 1.0f
+                )
+            )
+            if (rowId == -1L) AddTagResult.AlreadyExists(normalized) else AddTagResult.Added(normalized)
+        }
+    }
+
+    suspend fun removeManualTag(fileHash: String, tagName: String) = withContext(Dispatchers.IO) {
+        val normalized = TagNormalizer.normalize(tagName) ?: return@withContext
+        tagDao.deleteTagForFile(fileHash, normalized, TagNormalizer.MANUAL_TAG_CATEGORY)
+    }
+
+    suspend fun renameManualTag(oldName: String, rawNewName: String): String? = withContext(Dispatchers.IO) {
+        val normalizedNew = TagNormalizer.normalize(rawNewName) ?: return@withContext null
+        val normalizedOld = TagNormalizer.normalize(oldName) ?: oldName
+        tagDao.renameTag(normalizedOld, normalizedNew, TagNormalizer.MANUAL_TAG_CATEGORY)
+        normalizedNew
+    }
+
+    suspend fun deleteManualTagGlobally(tagName: String) = withContext(Dispatchers.IO) {
+        tagDao.deleteTagGlobally(tagName, TagNormalizer.MANUAL_TAG_CATEGORY)
+    }
+
+    /**
+     * Resolves public non-trashed media matching a tag prefix, prioritizing exact tag matches
+     * ahead of prefix matches, along with matched tag names for thumbnail pills.
+     */
+    suspend fun searchMediaByTagPrefix(
+        rawPrefix: String,
+        limit: Int = 300
+    ): Pair<List<MediaFileEntity>, Map<String, List<String>>> = withContext(Dispatchers.IO) {
+        val prefix = TagNormalizer.normalizePrefix(rawPrefix) ?: return@withContext emptyList<MediaFileEntity>() to emptyMap()
+        val exactHashes = tagDao.getPublicHashesForExactTag(prefix)
+        val prefixHashes = tagDao.getPublicHashesByTagPrefix(
+            escapedPrefix = TagNormalizer.escapeLikePrefix(prefix),
+            limit = limit
+        )
+        val orderedHashes = LinkedHashSet<String>(exactHashes.size + prefixHashes.size).apply {
+            addAll(exactHashes)
+            addAll(prefixHashes)
+        }.take(limit)
+        if (orderedHashes.isEmpty()) return@withContext emptyList<MediaFileEntity>() to emptyMap()
+
+        val mediaByHash = fetchPublicMediaByHashesChunked(orderedHashes).associateBy { it.fileHash }
+        val orderedMedia = orderedHashes.mapNotNull { mediaByHash[it] }
+        val matchedTags = fetchTagNamesChunked(orderedMedia.map { it.fileHash }) { tagName ->
+            tagName.startsWith(prefix)
+        }.mapValues { (_, tags) ->
+            // Show exact match first in the pill
+            tags.sortedBy { if (it == prefix) 0 else 1 }
+        }
+        orderedMedia to matchedTags
+    }
+
+    /**
+     * Resolves the allowed hash set for Must (AND) and May (OR) tag filter buckets.
+     * Returns `null` when both buckets are empty (no filter active).
+     */
+    suspend fun resolveTagFilterHashes(
+        mustTags: Set<String>,
+        mayTags: Set<String>
+    ): Set<String>? = withContext(Dispatchers.IO) {
+        val cleanMust = mustTags.mapNotNull { TagNormalizer.normalize(it) }
+            .distinct()
+            .take(TagNormalizer.MAX_FILTER_TAGS_PER_BUCKET)
+        val cleanMay = mayTags.mapNotNull { TagNormalizer.normalize(it) }
+            .distinct()
+            .take(TagNormalizer.MAX_FILTER_TAGS_PER_BUCKET)
+        if (cleanMust.isEmpty() && cleanMay.isEmpty()) return@withContext null
+
+        val mustHashes = if (cleanMust.isNotEmpty()) {
+            tagDao.getHashesMatchingMustTags(cleanMust, cleanMust.size).toSet()
+        } else {
+            null
+        }
+        val mayHashes = if (cleanMay.isNotEmpty()) {
+            tagDao.getHashesMatchingMayTags(cleanMay).toSet()
+        } else {
+            null
+        }
+        when {
+            mustHashes != null && mayHashes != null -> mustHashes intersect mayHashes
+            mustHashes != null -> mustHashes
+            else -> mayHashes
+        }
+    }
+
+    suspend fun getPublicMediaByHashesOrdered(hashes: Collection<String>): List<MediaFileEntity> =
+        withContext(Dispatchers.IO) {
+            if (hashes.isEmpty()) return@withContext emptyList()
+            fetchPublicMediaByHashesChunked(hashes)
+                .sortedWith(compareByDescending<MediaFileEntity> { it.dateModified }.thenBy { it.fileHash })
+        }
+
+    suspend fun getMatchedTagsForHashes(
+        hashes: Collection<String>,
+        filterTags: Set<String> = emptySet(),
+        prefix: String? = null
+    ): Map<String, List<String>> = withContext(Dispatchers.IO) {
+        if (hashes.isEmpty()) return@withContext emptyMap()
+        val normalizedPrefix = prefix?.let { TagNormalizer.normalizePrefix(it) }
+        val normalizedFilter = filterTags.mapNotNull { TagNormalizer.normalize(it) }.toSet()
+        fetchTagNamesChunked(hashes.toList()) { tagName ->
+            when {
+                !normalizedPrefix.isNullOrEmpty() && normalizedFilter.isNotEmpty() ->
+                    tagName.startsWith(normalizedPrefix) || tagName in normalizedFilter
+                !normalizedPrefix.isNullOrEmpty() -> tagName.startsWith(normalizedPrefix)
+                normalizedFilter.isNotEmpty() -> tagName in normalizedFilter
+                else -> true
+            }
+        }
+    }
+
+    private suspend fun fetchPublicMediaByHashesChunked(hashes: Collection<String>): List<MediaFileEntity> {
+        val result = ArrayList<MediaFileEntity>(hashes.size)
+        hashes.distinct().chunked(400).forEach { chunk ->
+            result.addAll(dao.getPublicMediaByHashes(chunk))
+        }
+        return result
+    }
+
+    private suspend fun fetchTagNamesChunked(
+        hashes: List<String>,
+        predicate: (String) -> Boolean
+    ): Map<String, List<String>> {
+        val grouped = LinkedHashMap<String, MutableList<String>>()
+        hashes.distinct().chunked(400).forEach { chunk ->
+            tagDao.getTagNamesMatching(chunk).forEach { row ->
+                if (predicate(row.tagName)) {
+                    grouped.getOrPut(row.fileHash) { ArrayList(2) }.add(row.tagName)
+                }
+            }
+        }
+        return grouped
+    }
 
     // =========================================================================
     // FR-1.4: Two-Stage Trash Bin (delegated to TrashManager)

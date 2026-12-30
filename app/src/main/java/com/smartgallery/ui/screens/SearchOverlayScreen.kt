@@ -18,11 +18,16 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SelectAll
+import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +85,14 @@ fun SearchOverlayScreen(
     onToggleFolderSelection: (String) -> Unit = {},
     onClearSelection: () -> Unit = {},
     onSelectAll: () -> Unit = {},
+    smartSearchEnabled: Boolean = false,
+    showSmartSearchToggle: Boolean = false,
+    onToggleSmartSearch: () -> Unit = {},
+    activeFilterCount: Int = 0,
+    showFilterButton: Boolean = false,
+    onOpenFilterSheet: () -> Unit = {},
+    isTagMode: Boolean = false,
+    isFilterActive: Boolean = false,
     hasMoreSemantic: Boolean = false,
     isLoadingMoreSemantic: Boolean = false,
     semanticLoadedCount: Int = 0,
@@ -87,6 +100,7 @@ fun SearchOverlayScreen(
     onLoadMoreSemantic: () -> Unit = {},
     statusHint: String? = null,
     textMatchSnippets: Map<String, String> = emptyMap(),
+    tagPillLabels: Map<String, String> = emptyMap(),
     onQueryChange: (String) -> Unit,
     onSubmitQuery: (String) -> Unit,
     onRemoveRecent: (String) -> Unit,
@@ -192,10 +206,73 @@ fun SearchOverlayScreen(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 8.dp)
+                            .padding(end = if (showFilterButton && !isAlbumNameSearch) 2.dp else 8.dp)
                             .focusRequester(focusRequester)
                             .testTag("timeline_search_input")
                     )
+                    if (showFilterButton && !isAlbumNameSearch) {
+                        IconButton(onClick = onOpenFilterSheet) {
+                            BadgedBox(
+                                badge = {
+                                    if (activeFilterCount > 0) {
+                                        Badge { Text(activeFilterCount.toString()) }
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Tune,
+                                    contentDescription = "Filter by tags",
+                                    tint = if (activeFilterCount > 0) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!isAlbumNameSearch && (showSmartSearchToggle || isTagMode || isFilterActive)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (showSmartSearchToggle) {
+                            FilterChip(
+                                selected = smartSearchEnabled,
+                                onClick = onToggleSmartSearch,
+                                enabled = !isTagMode,
+                                label = { Text("Smart Search") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                        if (isTagMode) {
+                            Text(
+                                text = "Tags only",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else if (isFilterActive) {
+                            FilterChip(
+                                selected = true,
+                                onClick = onOpenFilterSheet,
+                                label = {
+                                    Text("$activeFilterCount tag filter${if (activeFilterCount == 1) "" else "s"}")
+                                }
+                            )
+                        }
+                    }
                 }
 
                 if (showRecentChips && recentSearches.isNotEmpty()) {
@@ -236,7 +313,7 @@ fun SearchOverlayScreen(
                     .then(if (anySelectionMode) Modifier else Modifier.navigationBarsPadding())
             ) {
                 when {
-                    trimmed.isEmpty() -> {
+                    trimmed.isEmpty() && !isFilterActive -> {
                         Box(
                             modifier = Modifier.fillMaxSize().padding(32.dp),
                             contentAlignment = Alignment.Center
@@ -284,6 +361,11 @@ fun SearchOverlayScreen(
                     }
                     else -> {
                         val showFooter = isLoadingMoreSemantic || (hasMoreSemantic && semanticTotalCount > 0)
+                        val emptySubtitle = when {
+                            trimmed.isEmpty() && isFilterActive -> "No photos match the selected tag filters."
+                            isTagMode -> "No photos match tag \"$trimmed\"."
+                            else -> "Nothing matches \"$trimmed\"."
+                        }
                         PinchZoomMediaGrid(
                             mediaItems = matchedMedia,
                             columns = gridColumns,
@@ -295,10 +377,11 @@ fun SearchOverlayScreen(
                             selectedHashes = selectedHashes,
                             onSelectionChanged = onMediaSelectionChanged,
                             textMatchSnippets = textMatchSnippets,
+                            tagPillLabels = tagPillLabels,
                             topContentPadding = 4.dp,
                             bottomContentPadding = 16.dp,
                             emptyTitle = "No results",
-                            emptySubtitle = "Nothing matches \"$trimmed\".",
+                            emptySubtitle = emptySubtitle,
                             footerContent = if (showFooter) {
                                 {
                                     Row(

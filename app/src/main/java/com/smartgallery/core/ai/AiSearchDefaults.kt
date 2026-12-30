@@ -5,7 +5,8 @@ package com.smartgallery.core.ai
  * Keeps `SemanticSearchEngine`, `UnifiedSearchCoordinator`, and `SmartGalleryOverlays` in sync.
  */
 object AiSearchDefaults {
-    const val MIN_SEMANTIC_SCORE = 0.20f
+    const val MIN_SEMANTIC_SCORE = 0.24f
+    const val SEMANTIC_RELATIVE_CUTOFF = 0.08f
     const val MAX_SEMANTIC_HITS = 300
     const val INITIAL_SEMANTIC_PAGE = 36
     const val SEMANTIC_PAGE_SIZE = 24

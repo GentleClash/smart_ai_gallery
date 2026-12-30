@@ -11,9 +11,13 @@ import com.smartgallery.core.storage.StorageBucketId
 import com.smartgallery.core.storage.StorageProfileSummary
 import com.smartgallery.core.storage.StorageProfiler
 import com.smartgallery.core.storage.TrashOperationResult
+import com.smartgallery.core.tags.AddTagResult
+import com.smartgallery.core.tags.TagNormalizer
+import com.smartgallery.data.local.dao.TagSummary
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
+import com.smartgallery.data.local.entity.MediaTagEntity
 import com.smartgallery.data.repository.GalleryRepository
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -24,6 +28,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -38,6 +43,7 @@ enum class GalleryTab {
 
 enum class LibrarySection {
     HOME,
+    TAGS,
     VAULT,
     TRASH,
     STORAGE,
@@ -50,6 +56,7 @@ enum class ViewerSource {
     TIMELINE,
     FOLDER,
     FAVORITES,
+    TAG,
     VAULT
 }
 
@@ -69,6 +76,8 @@ data class GalleryUiState(
     val liquidGlass: LiquidGlassConfig = LiquidGlassConfig(),
     val selectedFolder: String? = null,
     val selectedFolders: Set<String> = emptySet(),
+    val selectedTag: String? = null,
+    val tagFeedbackMessage: String? = null,
     val highlightedFileHash: String? = null,
     val searchQuery: String = "",
     val isSearchActive: Boolean = false,
@@ -186,6 +195,29 @@ class GalleryViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val tagSummaries: StateFlow<List<TagSummary>> = repository.observeManualTagSummaries()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeTagMedia: StateFlow<List<MediaFileEntity>> = kotlinx.coroutines.flow.combine(
+        _uiState
+            .map { it.selectedTag }
+            .distinctUntilChanged()
+            .flatMapLatest { tag ->
+                if (tag != null) repository.observePublicMediaForTag(tag) else flowOf(emptyList())
+            },
+        ignoredFoldersFlow
+    ) { items, ignored ->
+        if (ignored.isEmpty()) items else items.filter { it.folderName !in ignored }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val activeViewerTags: StateFlow<List<MediaTagEntity>> = _uiState
+        .map { it.activeViewerMedia?.fileHash }
+        .distinctUntilChanged()
+        .flatMapLatest { hash ->
+            if (hash != null) repository.observeTagsForFile(hash) else flowOf(emptyList())
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
     init {
         viewModelScope.launch {
             vaultAuthManager.isCustomPinConfigured.collect { configured ->
@@ -228,6 +260,7 @@ class GalleryViewModel(
                 librarySection = if (tab == GalleryTab.LIBRARY) LibrarySection.HOME else it.librarySection,
                 selectedFolder = if (tab != GalleryTab.FOLDERS) null else it.selectedFolder,
                 selectedFolders = emptySet(),
+                selectedTag = null,
                 highlightedFileHash = null,
                 selectedHashes = emptySet(),
                 isSearchActive = false,
@@ -242,6 +275,7 @@ class GalleryViewModel(
                 activeTab = GalleryTab.LIBRARY,
                 librarySection = section,
                 selectedFolders = emptySet(),
+                selectedTag = if (section != LibrarySection.TAGS) null else it.selectedTag,
                 highlightedFileHash = null,
                 selectedHashes = emptySet(),
                 isSearchActive = false,
@@ -1022,7 +1056,8 @@ class GalleryViewModel(
                 activeViewerMedia = media,
                 activeViewerSource = source,
                 activeViewerList = list,
-                activeExifMetadata = null
+                activeExifMetadata = null,
+                tagFeedbackMessage = null
             )
         }
     }
@@ -1031,7 +1066,8 @@ class GalleryViewModel(
         _uiState.update {
             it.copy(
                 activeViewerMedia = media,
-                activeExifMetadata = null
+                activeExifMetadata = null,
+                tagFeedbackMessage = null
             )
         }
     }
@@ -1042,7 +1078,8 @@ class GalleryViewModel(
                 activeViewerMedia = null,
                 activeViewerSource = null,
                 activeViewerList = emptyList(),
-                activeExifMetadata = null
+                activeExifMetadata = null,
+                tagFeedbackMessage = null
             )
         }
     }
@@ -1054,6 +1091,7 @@ class GalleryViewModel(
                 activeViewerSource = null,
                 activeViewerList = emptyList(),
                 activeExifMetadata = null,
+                tagFeedbackMessage = null,
                 activeTab = GalleryTab.FOLDERS,
                 selectedFolder = media.folderName,
                 highlightedFileHash = media.fileHash
@@ -1064,13 +1102,95 @@ class GalleryViewModel(
     fun loadExifInspector(fileHash: String) {
         viewModelScope.launch {
             val exif = repository.inspectExifMetadata(fileHash)
-            _uiState.update { it.copy(activeExifMetadata = exif) }
+            _uiState.update { it.copy(activeExifMetadata = exif, tagFeedbackMessage = null) }
         }
     }
 
     fun dismissExifInspector() {
-        _uiState.update { it.copy(activeExifMetadata = null) }
+        _uiState.update { it.copy(activeExifMetadata = null, tagFeedbackMessage = null) }
     }
+
+    fun selectTag(tagName: String?) {
+        _uiState.update {
+            it.copy(
+                selectedTag = tagName,
+                selectedHashes = emptySet()
+            )
+        }
+    }
+
+    fun addManualTag(fileHash: String, rawTag: String) {
+        viewModelScope.launch {
+            val feedback = when (val result = repository.addManualTag(fileHash, rawTag)) {
+                is AddTagResult.Added -> "Added #${result.tagName}"
+                is AddTagResult.AlreadyExists -> "#${result.tagName} is already on this photo"
+                AddTagResult.LimitReached -> "Up to ${TagNormalizer.MAX_MANUAL_TAGS_PER_IMAGE} tags per photo"
+                AddTagResult.Invalid -> "Enter a valid tag name"
+            }
+            _uiState.update { it.copy(tagFeedbackMessage = feedback) }
+        }
+    }
+
+    fun removeManualTag(fileHash: String, tagName: String) {
+        viewModelScope.launch {
+            repository.removeManualTag(fileHash, tagName)
+            _uiState.update { it.copy(tagFeedbackMessage = null) }
+        }
+    }
+
+    fun renameManualTag(oldName: String, rawNewName: String) {
+        viewModelScope.launch {
+            val normalizedNew = repository.renameManualTag(oldName, rawNewName)
+            if (normalizedNew == null) {
+                showStatusMessage("Enter a valid tag name")
+                return@launch
+            }
+            _uiState.update { state ->
+                state.copy(
+                    selectedTag = if (state.selectedTag == oldName) normalizedNew else state.selectedTag,
+                    statusBannerMessage = if (normalizedNew == oldName) {
+                        "Tag unchanged"
+                    } else {
+                        "Renamed #$oldName to #$normalizedNew"
+                    },
+                    statusBannerUndo = null
+                )
+            }
+        }
+    }
+
+    fun deleteManualTagGlobally(tagName: String) {
+        viewModelScope.launch {
+            repository.deleteManualTagGlobally(tagName)
+            _uiState.update { state ->
+                state.copy(
+                    selectedTag = if (state.selectedTag == tagName) null else state.selectedTag,
+                    statusBannerMessage = "Deleted #$tagName",
+                    statusBannerUndo = null
+                )
+            }
+        }
+    }
+
+    suspend fun searchMediaByTagPrefix(
+        rawPrefix: String,
+        limit: Int = 300
+    ): Pair<List<MediaFileEntity>, Map<String, List<String>>> =
+        repository.searchMediaByTagPrefix(rawPrefix, limit)
+
+    suspend fun resolveTagFilterHashes(
+        mustTags: Set<String>,
+        mayTags: Set<String>
+    ): Set<String>? = repository.resolveTagFilterHashes(mustTags, mayTags)
+
+    suspend fun getPublicMediaByHashesOrdered(hashes: Collection<String>): List<MediaFileEntity> =
+        repository.getPublicMediaByHashesOrdered(hashes)
+
+    suspend fun getMatchedTagsForHashes(
+        hashes: Collection<String>,
+        filterTags: Set<String> = emptySet(),
+        prefix: String? = null
+    ): Map<String, List<String>> = repository.getMatchedTagsForHashes(hashes, filterTags, prefix)
 
     fun toggleFavorite(media: MediaFileEntity) {
         viewModelScope.launch {

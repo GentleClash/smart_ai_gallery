@@ -128,6 +128,7 @@ fun PinchZoomMediaGrid(
     onSelectionChanged: ((Set<String>) -> Unit)? = null,
     onMediaLoadError: ((MediaFileEntity) -> Unit)? = null,
     textMatchSnippets: Map<String, String> = emptyMap(),
+    tagPillLabels: Map<String, String> = emptyMap(),
     topContentPadding: androidx.compose.ui.unit.Dp = 0.dp,
     bottomContentPadding: androidx.compose.ui.unit.Dp = 12.dp,
     emptyTitle: String = "No photos or videos yet",
@@ -385,6 +386,7 @@ fun PinchZoomMediaGrid(
                                     selectionMode = currentSelectionMode,
                                     isSelected = isSelected,
                                     textMatchSnippet = textMatchSnippets[entry.media.fileHash],
+                                    tagPillLabel = tagPillLabels[entry.media.fileHash],
                                     showSnippetLabel = currentColumns <= 3,
                                     onClick = {
                                         if (currentSelectionMode && currentOnSelectionChanged != null) {
@@ -767,6 +769,7 @@ private fun MediaGridCell(
     selectionMode: Boolean,
     isSelected: Boolean,
     textMatchSnippet: String? = null,
+    tagPillLabel: String? = null,
     showSnippetLabel: Boolean = true,
     onClick: () -> Unit,
     onLoadError: (() -> Unit)? = null
@@ -850,6 +853,24 @@ private fun MediaGridCell(
                         modifier = Modifier.size(14.dp)
                     )
                 }
+            }
+        } else if (!tagPillLabel.isNullOrBlank()) {
+            val endReserve = if (isVideo || media.isMotionPhoto == 1) 28.dp else 4.dp
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 4.dp, top = 4.dp, end = endReserve)
+                    .background(Color.Black.copy(alpha = 0.58f), RoundedCornerShape(8.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = tagPillLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
 

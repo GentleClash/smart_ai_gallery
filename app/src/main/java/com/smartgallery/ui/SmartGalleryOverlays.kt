@@ -38,12 +38,15 @@ import com.smartgallery.core.ai.RankedSemanticHit
 import com.smartgallery.core.ai.SemanticSearchHit
 import com.smartgallery.core.ai.UnifiedSearchResult
 import com.smartgallery.core.settings.LiquidGlassQuality
+import com.smartgallery.core.tags.TagNormalizer
+import com.smartgallery.data.local.dao.TagSummary
 import com.smartgallery.data.local.entity.FolderSummary
 import com.smartgallery.data.local.entity.MediaFileEntity
 import com.smartgallery.ui.components.BarActionSpec
 import com.smartgallery.ui.components.LiquidGlassActionBarPill
 import com.smartgallery.ui.components.LiquidGlassBottomNavPill
 import com.smartgallery.ui.components.LiquidGlassTopBarPill
+import com.smartgallery.ui.components.TagFilterSheet
 import com.smartgallery.ui.screens.SearchOverlayScreen
 import com.smartgallery.ui.theme.AppMotion
 import kotlinx.coroutines.delay
@@ -211,9 +214,9 @@ fun BoxScope.GalleryGlassOverlays(
 }
 
 /**
- * Full-screen plain Material 3 search overlay with debounced on-device Smart Search wiring,
- * scroll-paginated CLIP results, live removal of trashed/vaulted/deleted items, and Home-style
- * selection/action bars.
+ * Full-screen plain Material 3 search overlay with opt-in on-device Smart Search wiring,
+ * exclusive `#tag` mode, Must/May tag filters, scroll-paginated CLIP results, live removal
+ * of trashed/vaulted/deleted items, and Home-style selection/action bars.
  */
 @Composable
 fun GallerySearchOverlayHost(
@@ -221,11 +224,21 @@ fun GallerySearchOverlayHost(
     inFolderDetail: Boolean,
     uiState: GalleryUiState,
     folders: List<FolderSummary>,
+    tagSummaries: List<TagSummary>,
     timelineSearchResults: List<MediaFileEntity>,
     activeFolderMedia: List<MediaFileEntity>,
     favoriteMedia: List<MediaFileEntity>,
     mediaSelectionActions: List<BarActionSpec>,
     albumSelectionActions: List<BarActionSpec>,
+    smartSearchEnabled: Boolean,
+    hasInstalledClipModel: Boolean,
+    onToggleSmartSearch: () -> Unit,
+    mustFilterTags: Set<String>,
+    mayFilterTags: Set<String>,
+    onApplyTagFilters: (Set<String>, Set<String>) -> Unit,
+    showFilterSheet: Boolean,
+    onOpenFilterSheet: () -> Unit,
+    onDismissFilterSheet: () -> Unit,
     onSelectAllMedia: () -> Unit,
     onDisplayedMediaChanged: (List<MediaFileEntity>) -> Unit,
     viewModel: GalleryViewModel
@@ -239,12 +252,96 @@ fun GallerySearchOverlayHost(
     var lastSearchPlaceholder by remember { mutableStateOf("Search photos or albums") }
     var lastSearchIsAlbumName by remember { mutableStateOf(false) }
     var lastSearchShowRecents by remember { mutableStateOf(false) }
+    var lastSearchIsTagMode by remember { mutableStateOf(false) }
+    var lastSearchFilterActive by remember { mutableStateOf(false) }
     var lastSearchFolders by remember { mutableStateOf<List<FolderSummary>>(emptyList()) }
     var lastSearchMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
     var lastSearchTextSnippets by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var lastSearchTagPills by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var ocrResult by remember { mutableStateOf(UnifiedSearchResult()) }
 
-    // Retained ranked CLIP hits for instant scroll pagination without re-running Text encoder
+    // Tag filter resolution (Must = AND, May = OR, intersected when both are present)
+    val filterKey = remember(mustFilterTags, mayFilterTags) { mustFilterTags to mayFilterTags }
+    val isFilterActive = mustFilterTags.isNotEmpty() || mayFilterTags.isNotEmpty()
+    val activeFilterCount = mustFilterTags.size + mayFilterTags.size
+    var resolvedFilterKey by remember { mutableStateOf<Pair<Set<String>, Set<String>>>(emptySet<String>() to emptySet()) }
+    var resolvedFilterHashes by remember { mutableStateOf<Set<String>?>(null) }
+    var zeroTextFilterMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
+    var zeroTextFilterTags by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+
+    LaunchedEffect(inSearch, mustFilterTags, mayFilterTags) {
+        if (!inSearch || (mustFilterTags.isEmpty() && mayFilterTags.isEmpty())) {
+            resolvedFilterKey = filterKey
+            resolvedFilterHashes = null
+            zeroTextFilterMedia = emptyList()
+            zeroTextFilterTags = emptyMap()
+            return@LaunchedEffect
+        }
+        val hashes = viewModel.resolveTagFilterHashes(mustFilterTags, mayFilterTags)
+        val filterMedia = if (!hashes.isNullOrEmpty()) {
+            viewModel.getPublicMediaByHashesOrdered(hashes)
+        } else {
+            emptyList()
+        }
+        val filterTagMap = if (filterMedia.isNotEmpty()) {
+            viewModel.getMatchedTagsForHashes(
+                hashes = filterMedia.map { it.fileHash },
+                filterTags = mustFilterTags + mayFilterTags
+            )
+        } else {
+            emptyMap()
+        }
+        resolvedFilterHashes = hashes
+        zeroTextFilterMedia = filterMedia
+        zeroTextFilterTags = filterTagMap
+        resolvedFilterKey = filterKey
+    }
+
+    // Avoid flashing unfiltered items during the brief SQLite lookup right after Apply
+    val effectiveFilterHashes: Set<String>? = when {
+        !isFilterActive -> null
+        resolvedFilterKey == filterKey -> resolvedFilterHashes
+        else -> emptySet()
+    }
+
+    // Tag prefix matches (used for both `#tag` exclusive mode and priority bucket #1 in normal queries)
+    var tagMatchedMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
+    var tagMatchedNames by remember { mutableStateOf<Map<String, List<String>>>(emptyMap()) }
+
+    LaunchedEffect(
+        inSearch,
+        uiState.activeTab,
+        uiState.selectedFolder,
+        uiState.searchQuery,
+        uiState.ignoredFolders,
+        effectiveFilterHashes
+    ) {
+        val q = uiState.searchQuery.trim()
+        val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
+        if (!inSearch || isAlbumNameSearch || q.isEmpty()) {
+            tagMatchedMedia = emptyList()
+            tagMatchedNames = emptyMap()
+            return@LaunchedEffect
+        }
+        val (rawMedia, rawTagMap) = viewModel.searchMediaByTagPrefix(q)
+        val favoriteSet = if (uiState.activeTab == GalleryTab.FAVORITES) {
+            favoriteMedia.mapTo(HashSet(favoriteMedia.size)) { it.fileHash }
+        } else {
+            null
+        }
+        val scopedMedia = rawMedia.filter { item ->
+            (item.folderName !in uiState.ignoredFolders) &&
+                (!inFolderDetail || item.folderName == uiState.selectedFolder) &&
+                (favoriteSet == null || item.fileHash in favoriteSet) &&
+                (effectiveFilterHashes == null || item.fileHash in effectiveFilterHashes)
+        }
+        val scopedHashes = scopedMedia.mapTo(HashSet(scopedMedia.size)) { it.fileHash }
+        tagMatchedMedia = scopedMedia
+        tagMatchedNames = rawTagMap.filterKeys { it in scopedHashes }
+    }
+
+    // Retained raw ranked CLIP hits so filter edits re-slice without re-running the Text encoder
+    var rawRankedSemanticHits by remember { mutableStateOf<List<RankedSemanticHit>>(emptyList()) }
     var rankedSemanticHits by remember { mutableStateOf<List<RankedSemanticHit>>(emptyList()) }
     var semanticHits by remember { mutableStateOf<List<SemanticSearchHit>>(emptyList()) }
     var semanticLoadedCursor by remember { mutableIntStateOf(0) }
@@ -254,27 +351,34 @@ fun GallerySearchOverlayHost(
     var isSemanticSearching by remember { mutableStateOf(false) }
     var semanticQueryGeneration by remember { mutableIntStateOf(0) }
 
-    // Fast offline OCR search (FTS4 MATCH for Latin/English, LIKE fallback for Chinese/Japanese)
+    // Fast offline OCR search (skipped in `#tag` exclusive mode)
     LaunchedEffect(
         inSearch,
         uiState.activeTab,
         uiState.selectedFolder,
         uiState.searchQuery,
-        uiState.ignoredFolders
+        uiState.ignoredFolders,
+        effectiveFilterHashes
     ) {
         val q = uiState.searchQuery.trim()
+        val isTagMode = q.startsWith("#")
         val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
         val app = context.applicationContext as? SmartGalleryApplication
-        if (!inSearch || isAlbumNameSearch || q.isEmpty() || app == null) {
+        if (!inSearch || isAlbumNameSearch || isTagMode || q.isEmpty() || app == null) {
             ocrResult = UnifiedSearchResult()
             return@LaunchedEffect
         }
         delay(120L)
         val folderScope = if (inFolderDetail) uiState.selectedFolder else null
-        val allowed = if (uiState.activeTab == GalleryTab.FAVORITES) {
-            favoriteMedia.map { it.fileHash }.toSet()
+        val favSet = if (uiState.activeTab == GalleryTab.FAVORITES) {
+            favoriteMedia.mapTo(HashSet(favoriteMedia.size)) { it.fileHash }
         } else {
             null
+        }
+        val allowed = when {
+            favSet != null && effectiveFilterHashes != null -> favSet intersect effectiveFilterHashes
+            favSet != null -> favSet
+            else -> effectiveFilterHashes
         }
         ocrResult = app.unifiedSearchCoordinator.searchAiAndOcr(
             query = q,
@@ -288,9 +392,10 @@ fun GallerySearchOverlayHost(
         )
     }
 
-    // Semantic MobileCLIP2 search (debounced on Timeline when CLIP is installed)
+    // Semantic MobileCLIP2 search (opt-in via Smart Search toggle; skipped in `#tag` mode)
     LaunchedEffect(
         inSearch,
+        smartSearchEnabled,
         uiState.activeTab,
         uiState.searchQuery,
         uiState.activeAiModelId,
@@ -300,12 +405,15 @@ fun GallerySearchOverlayHost(
     ) {
         val gen = ++semanticQueryGeneration
         val q = uiState.searchQuery.trim()
+        val isTagMode = q.startsWith("#")
         val variant = AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
         val clip = variant?.clipConfig
         val app = context.applicationContext as? SmartGalleryApplication
-        if (!inSearch || uiState.activeTab != GalleryTab.TIMELINE || q.length < 2 || variant == null || clip == null || app == null ||
+        if (!inSearch || !smartSearchEnabled || isTagMode || uiState.activeTab != GalleryTab.TIMELINE ||
+            q.length < 2 || variant == null || clip == null || app == null ||
             !app.modelPluginManager.isVariantInstalledQuick(variant)
         ) {
+            rawRankedSemanticHits = emptyList()
             rankedSemanticHits = emptyList()
             semanticHits = emptyList()
             semanticLoadedCursor = 0
@@ -338,22 +446,36 @@ fun GallerySearchOverlayHost(
             clipOptProfile = opt,
             ignoredFolders = uiState.ignoredFolders,
             maxHits = AiSearchDefaults.MAX_SEMANTIC_HITS,
-            minScore = AiSearchDefaults.MIN_SEMANTIC_SCORE
+            minScore = AiSearchDefaults.MIN_SEMANTIC_SCORE,
+            relativeCutoff = AiSearchDefaults.SEMANTIC_RELATIVE_CUTOFF
         )
         if (gen != semanticQueryGeneration) return@LaunchedEffect
-        val firstEnd = minOf(AiSearchDefaults.INITIAL_SEMANTIC_PAGE, ranked.size)
-        val firstPage = if (firstEnd > 0) {
-            app.unifiedSearchCoordinator.hydrateSemanticPage(ranked.subList(0, firstEnd))
+        rawRankedSemanticHits = ranked
+        semanticError = err
+        isSemanticSearching = false
+    }
+
+    // Apply tag filter allowed hash set BEFORE slicing pagination pages (36 initial / +24 on scroll)
+    LaunchedEffect(rawRankedSemanticHits, effectiveFilterHashes, semanticQueryGeneration) {
+        val gen = semanticQueryGeneration
+        val app = context.applicationContext as? SmartGalleryApplication
+        val filtered = if (effectiveFilterHashes == null) {
+            rawRankedSemanticHits
+        } else {
+            rawRankedSemanticHits.filter { it.fileHash in effectiveFilterHashes }
+        }
+        rankedSemanticHits = filtered
+        val firstEnd = minOf(AiSearchDefaults.INITIAL_SEMANTIC_PAGE, filtered.size)
+        val firstPage = if (firstEnd > 0 && app != null) {
+            app.unifiedSearchCoordinator.hydrateSemanticPage(filtered.subList(0, firstEnd))
         } else {
             emptyList()
         }
-        if (gen != semanticQueryGeneration) return@LaunchedEffect
-        rankedSemanticHits = ranked
-        semanticHits = firstPage
-        semanticLoadedCursor = firstEnd
-        semanticError = err
-        isLoadingMoreSemantic = false
-        isSemanticSearching = false
+        if (gen == semanticQueryGeneration) {
+            semanticHits = firstPage
+            semanticLoadedCursor = firstEnd
+            isLoadingMoreSemantic = false
+        }
     }
 
     val loadMoreSemantic: () -> Unit = {
@@ -402,12 +524,14 @@ fun GallerySearchOverlayHost(
     val visibleOcrCount = visibleOcrExact.size + visibleOcrPrefix.size
 
     val semanticStatusHint = remember(
+        smartSearchEnabled,
         isSemanticSearching,
         semanticError,
         visibleSemanticHits,
         visibleRankedCount,
         activeSemanticVariantLabel
     ) {
+        if (!smartSearchEnabled) return@remember null
         val label = activeSemanticVariantLabel
         when {
             isSemanticSearching -> if (BuildConfig.IS_DEV_BUILD) "AI search…" else "Smart search…"
@@ -428,7 +552,13 @@ fun GallerySearchOverlayHost(
         }
     }
 
-    val combinedHint = remember(visibleOcrCount, ocrResult.ocrError, semanticStatusHint) {
+    val combinedHint = remember(
+        lastSearchIsTagMode,
+        visibleOcrCount,
+        ocrResult.ocrError,
+        semanticStatusHint
+    ) {
+        if (lastSearchIsTagMode) return@remember null
         val textPart = when {
             visibleOcrCount > 0 -> "Text match: $visibleOcrCount"
             ocrResult.ocrError != null && BuildConfig.IS_DEV_BUILD -> "OCR search error: ${ocrResult.ocrError}"
@@ -440,47 +570,96 @@ fun GallerySearchOverlayHost(
     if (inSearch) {
         val q = uiState.searchQuery.trim()
         val isAlbumNameSearch = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder == null
+        val isTagMode = !isAlbumNameSearch && q.startsWith("#")
         lastSearchQuery = uiState.searchQuery
         lastSearchIsAlbumName = isAlbumNameSearch
+        lastSearchIsTagMode = isTagMode
+        lastSearchFilterActive = !isAlbumNameSearch && isFilterActive
         lastSearchShowRecents = uiState.activeTab == GalleryTab.TIMELINE
         lastSearchPlaceholder = when {
             isAlbumNameSearch -> "Search album names"
             inFolderDetail -> "Search in ${uiState.selectedFolder}"
             uiState.activeTab == GalleryTab.FAVORITES -> "Search favorites"
-            else -> "Search photos or albums"
+            else -> "Search photos, #tags, or albums"
         }
         lastSearchFolders = remember(folders, q, isAlbumNameSearch) {
             if (!isAlbumNameSearch || q.isEmpty()) emptyList()
             else folders.filter { it.folderName.contains(q, ignoreCase = true) }
         }
-        lastSearchTextSnippets = if (q.isEmpty() || isAlbumNameSearch) {
+        lastSearchTextSnippets = if (q.isEmpty() || isAlbumNameSearch || isTagMode) {
             emptyMap()
         } else {
             ocrResult.textMatchSnippets
         }
+        lastSearchTagPills = remember(
+            isAlbumNameSearch,
+            q,
+            isFilterActive,
+            tagMatchedNames,
+            zeroTextFilterTags
+        ) {
+            if (isAlbumNameSearch) {
+                emptyMap()
+            } else {
+                val merged = LinkedHashMap<String, String>()
+                if (q.isEmpty() && isFilterActive) {
+                    zeroTextFilterTags.forEach { (hash, tags) ->
+                        TagNormalizer.formatPillLabel(tags)?.let { merged[hash] = it }
+                    }
+                } else {
+                    if (isFilterActive) {
+                        zeroTextFilterTags.forEach { (hash, tags) ->
+                            TagNormalizer.formatPillLabel(tags)?.let { merged[hash] = it }
+                        }
+                    }
+                    tagMatchedNames.forEach { (hash, tags) ->
+                        TagNormalizer.formatPillLabel(tags)?.let { merged[hash] = it }
+                    }
+                }
+                merged
+            }
+        }
         lastSearchMedia = remember(
             uiState.activeTab,
+            uiState.selectedFolder,
+            uiState.ignoredFolders,
             inFolderDetail,
             q,
+            isTagMode,
+            isFilterActive,
+            smartSearchEnabled,
+            effectiveFilterHashes,
+            zeroTextFilterMedia,
+            tagMatchedMedia,
             timelineSearchResults,
             visibleOcrExact,
             visibleOcrPrefix,
             visibleSemanticHits,
-            ocrResult.textMatchSnippets,
             activeFolderMedia,
             favoriteMedia,
             removedSearchHashes
         ) {
-            if (q.isEmpty() || isAlbumNameSearch) {
+            if (isAlbumNameSearch || (q.isEmpty() && !isFilterActive)) {
                 emptyList()
+            } else if (isTagMode) {
+                if (removedSearchHashes.isEmpty()) tagMatchedMedia
+                else tagMatchedMedia.filterNot { it.fileHash in removedSearchHashes }
+            } else if (q.isEmpty()) {
+                val favoriteSet = if (uiState.activeTab == GalleryTab.FAVORITES) {
+                    favoriteMedia.mapTo(HashSet(favoriteMedia.size)) { it.fileHash }
+                } else {
+                    null
+                }
+                zeroTextFilterMedia.filter { item ->
+                    item.fileHash !in removedSearchHashes &&
+                        item.folderName !in uiState.ignoredFolders &&
+                        (!inFolderDetail || item.folderName == uiState.selectedFolder) &&
+                        (favoriteSet == null || item.fileHash in favoriteSet)
+                }
             } else {
-                val mergedOcrAndSemantic = UnifiedSearchResult(
-                    ocrExactMatches = visibleOcrExact,
-                    ocrPrefixMatches = visibleOcrPrefix,
-                    semanticHits = if (uiState.activeTab == GalleryTab.TIMELINE) visibleSemanticHits else emptyList(),
-                    textMatchSnippets = ocrResult.textMatchSnippets
-                )
-                val lexical = when {
+                // Strict normal query priority:
+                // (1) Tag matches → (2) Filename/folder → (3) OCR text → (4) CLIP semantic (when ON)
+                val filenameFolderMatches = when {
                     inFolderDetail -> activeFolderMedia.filter {
                         File(it.filePath).name.contains(q, ignoreCase = true)
                     }
@@ -488,11 +667,28 @@ fun GallerySearchOverlayHost(
                         File(it.filePath).name.contains(q, ignoreCase = true) ||
                             it.folderName.contains(q, ignoreCase = true)
                     }
-                    else -> timelineSearchResults
+                    else -> timelineSearchResults.filter {
+                        File(it.filePath).name.contains(q, ignoreCase = true) ||
+                            it.folderName.contains(q, ignoreCase = true)
+                    }
                 }
-                val merged = mergedOcrAndSemantic.mergeWithLexical(lexical)
-                if (removedSearchHashes.isEmpty()) merged
-                else merged.filterNot { it.fileHash in removedSearchHashes }
+                val seen = HashSet<String>()
+                val merged = ArrayList<MediaFileEntity>()
+                fun appendList(list: List<MediaFileEntity>) {
+                    for (item in list) {
+                        if (effectiveFilterHashes != null && item.fileHash !in effectiveFilterHashes) continue
+                        if (item.fileHash in removedSearchHashes) continue
+                        if (seen.add(item.fileHash)) merged.add(item)
+                    }
+                }
+                appendList(tagMatchedMedia)
+                appendList(filenameFolderMatches)
+                appendList(visibleOcrExact)
+                appendList(visibleOcrPrefix)
+                if (smartSearchEnabled && uiState.activeTab == GalleryTab.TIMELINE) {
+                    appendList(visibleSemanticHits.map { it.media })
+                }
+                merged
             }
         }
     }
@@ -507,8 +703,12 @@ fun GallerySearchOverlayHost(
         exit = AppMotion.searchOverlayExit,
         modifier = Modifier.fillMaxSize()
     ) {
-        val hasMoreSemantic = !lastSearchIsAlbumName &&
+        val showSmartSearchToggle = !lastSearchIsAlbumName &&
             uiState.activeTab == GalleryTab.TIMELINE &&
+            hasInstalledClipModel
+        val hasMoreSemantic = showSmartSearchToggle &&
+            smartSearchEnabled &&
+            !lastSearchIsTagMode &&
             semanticLoadedCursor < rankedSemanticHits.size
         SearchOverlayScreen(
             query = lastSearchQuery,
@@ -532,6 +732,14 @@ fun GallerySearchOverlayHost(
             onSelectAll = {
                 if (lastSearchIsAlbumName) viewModel.selectAllFolders(lastSearchFolders) else onSelectAllMedia()
             },
+            smartSearchEnabled = smartSearchEnabled,
+            showSmartSearchToggle = showSmartSearchToggle,
+            onToggleSmartSearch = onToggleSmartSearch,
+            activeFilterCount = activeFilterCount,
+            showFilterButton = !lastSearchIsAlbumName,
+            onOpenFilterSheet = onOpenFilterSheet,
+            isTagMode = lastSearchIsTagMode,
+            isFilterActive = lastSearchFilterActive,
             hasMoreSemantic = hasMoreSemantic,
             isLoadingMoreSemantic = isLoadingMoreSemantic,
             semanticLoadedCount = visibleLoadedSemanticCount,
@@ -539,6 +747,7 @@ fun GallerySearchOverlayHost(
             onLoadMoreSemantic = loadMoreSemantic,
             statusHint = combinedHint,
             textMatchSnippets = lastSearchTextSnippets,
+            tagPillLabels = lastSearchTagPills,
             onQueryChange = { viewModel.updateSearchQuery(it) },
             onSubmitQuery = { query ->
                 if (uiState.activeTab == GalleryTab.TIMELINE) {
@@ -568,6 +777,19 @@ fun GallerySearchOverlayHost(
                 viewModel.clearFolderSelection()
                 viewModel.setSearchActive(false)
             }
+        )
+    }
+
+    if (showFilterSheet && inSearch) {
+        TagFilterSheet(
+            allTags = tagSummaries,
+            initialMustTags = mustFilterTags,
+            initialMayTags = mayFilterTags,
+            onApply = { must, may ->
+                onApplyTagFilters(must, may)
+                onDismissFilterSheet()
+            },
+            onDismiss = onDismissFilterSheet
         )
     }
 }

@@ -88,9 +88,12 @@ import com.smartgallery.core.settings.LiquidGlassConfig
 import com.smartgallery.core.settings.UiChromeElement
 import com.smartgallery.core.settings.UiSurfaceConfig
 import com.smartgallery.core.storage.StorageConstants
+import com.smartgallery.data.local.dao.TagSummary
 import com.smartgallery.data.local.entity.ExifMetadata
 import com.smartgallery.data.local.entity.MediaFileEntity
+import com.smartgallery.data.local.entity.MediaTagEntity
 import com.smartgallery.ui.components.AlbumPickerSheet
+import com.smartgallery.ui.components.ImageTagsEditor
 import com.smartgallery.ui.components.LiquidGlassContainer
 import com.smartgallery.ui.components.isLightGlassSurface
 import com.smartgallery.ui.components.resolveEffectiveGlassQuality
@@ -129,6 +132,11 @@ fun DeepZoomMediaViewer(
     isCurrentMediaIndexedForAi: Boolean = false,
     isIndexingSingleMedia: Boolean = false,
     onIndexForSmartSearch: ((MediaFileEntity) -> Unit)? = null,
+    activeMediaTags: List<MediaTagEntity> = emptyList(),
+    allTagSummaries: List<TagSummary> = emptyList(),
+    tagFeedbackMessage: String? = null,
+    onAddTag: ((MediaFileEntity, String) -> Unit)? = null,
+    onRemoveTag: ((MediaFileEntity, String) -> Unit)? = null,
     liquidGlassConfig: LiquidGlassConfig = LiquidGlassConfig()
 ) {
     BackHandler(onBack = onBack)
@@ -600,8 +608,16 @@ fun DeepZoomMediaViewer(
                     DetailRow("Type", "Motion photo")
                 }
 
-                if (exifMetadata.tags.isNotEmpty()) {
-                    Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(12.dp))
+                if (onAddTag != null && onRemoveTag != null) {
+                    ImageTagsEditor(
+                        tags = activeMediaTags,
+                        allTagSummaries = allTagSummaries,
+                        onAddTag = { raw -> onAddTag(media, raw) },
+                        onRemoveTag = { tagName -> onRemoveTag(media, tagName) },
+                        feedbackMessage = tagFeedbackMessage
+                    )
+                } else if (exifMetadata.tags.isNotEmpty()) {
                     Text(
                         text = "Tags",
                         style = MaterialTheme.typography.titleSmall,

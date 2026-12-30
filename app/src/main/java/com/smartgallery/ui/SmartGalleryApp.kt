@@ -142,6 +142,7 @@ import com.smartgallery.ui.screens.PrivateVaultContent
 import com.smartgallery.ui.screens.SearchOverlayScreen
 import com.smartgallery.ui.screens.SettingsContent
 import com.smartgallery.ui.screens.StorageProfilingContent
+import com.smartgallery.ui.screens.TagsScreen
 import com.smartgallery.ui.screens.ThemesAndCustomizationsContent
 import com.smartgallery.ui.screens.TrashBinContent
 
@@ -162,6 +163,9 @@ fun SmartGalleryApp(
     val favoriteMedia by viewModel.favoriteMedia.collectAsStateWithLifecycle()
     val vaultMedia by viewModel.vaultMedia.collectAsStateWithLifecycle()
     val trashedMedia by viewModel.trashedMedia.collectAsStateWithLifecycle()
+    val tagSummaries by viewModel.tagSummaries.collectAsStateWithLifecycle()
+    val activeTagMedia by viewModel.activeTagMedia.collectAsStateWithLifecycle()
+    val activeViewerTags by viewModel.activeViewerTags.collectAsStateWithLifecycle()
 
     // Hoisted grid states so closing the viewer NEVER resets scroll position
     val scope = rememberCoroutineScope()
@@ -169,6 +173,8 @@ fun SmartGalleryApp(
     val albumsGridState = rememberLazyGridState()
     val folderGridState = rememberLazyGridState()
     val favoritesGridState = rememberLazyGridState()
+    val tagsGridState = rememberLazyGridState()
+    val tagDetailGridState = rememberLazyGridState()
     val vaultGridState = rememberLazyGridState()
     val trashGridState = rememberLazyGridState()
 
@@ -195,6 +201,7 @@ fun SmartGalleryApp(
     var availableUpdateInfo by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var didAutoCheckUpdates by remember { mutableStateOf(false) }
     var hasInstalledAiModel by remember { mutableStateOf<Boolean?>(null) }
+    var hasInstalledClipModel by remember { mutableStateOf(false) }
     var isCurrentViewerIndexedForAi by remember { mutableStateOf(false) }
     var isIndexingSingleViewerMedia by remember { mutableStateOf(false) }
     var settingsSearchActive by remember { mutableStateOf(false) }
@@ -230,11 +237,20 @@ fun SmartGalleryApp(
     LaunchedEffect(uiState.hasLoadedPreferences, uiState.activeAiModelId, uiState.librarySection) {
         if (!uiState.hasLoadedPreferences) return@LaunchedEffect
         val app = context.applicationContext as? SmartGalleryApplication
-        hasInstalledAiModel = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            app != null && com.smartgallery.core.ai.AiPluginRegistry.getInstalledVariants(
-                app.modelPluginManager
-            ).isNotEmpty()
+        val (anyInstalled, clipInstalled) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            if (app == null) {
+                false to false
+            } else {
+                val installed = com.smartgallery.core.ai.AiPluginRegistry.getInstalledVariants(
+                    app.modelPluginManager
+                )
+                val activeClip = com.smartgallery.core.ai.AiPluginRegistry.findClipVariant(uiState.activeAiModelId)
+                val clipReady = activeClip != null && app.modelPluginManager.isVariantInstalledQuick(activeClip)
+                installed.isNotEmpty() to clipReady
+            }
         }
+        hasInstalledAiModel = anyInstalled
+        hasInstalledClipModel = clipInstalled
     }
 
     LaunchedEffect(uiState.hasLoadedPreferences, uiState.autoCheckUpdates) {
@@ -429,6 +445,7 @@ fun SmartGalleryApp(
     val inLibrarySubScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection != LibrarySection.HOME
     val inThemesScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.THEMES
     val inModelsScreen = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.MODELS
+    val inTags = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TAGS
     val inFolderDetail = uiState.activeTab == GalleryTab.FOLDERS && uiState.selectedFolder != null
     val inTrash = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.TRASH
     val inVault = uiState.activeTab == GalleryTab.LIBRARY && uiState.librarySection == LibrarySection.VAULT
@@ -440,13 +457,43 @@ fun SmartGalleryApp(
     val anySelectionMode = selectionMode || albumSelectionMode
     val inSearch = uiState.isSearchActive && uiState.activeTab != GalleryTab.LIBRARY
     var searchDisplayedMedia by remember { mutableStateOf<List<MediaFileEntity>>(emptyList()) }
+    var smartSearchEnabled by remember { mutableStateOf(false) }
+    var mustFilterTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var mayFilterTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var showTagFilterSheet by remember { mutableStateOf(false) }
     var wasInSearch by remember { mutableStateOf(false) }
+    var wasClipSearchActive by remember { mutableStateOf(false) }
     var resumeManualIndexingAfterSearch by remember {
         mutableStateOf<com.smartgallery.core.ai.AiIndexingWorker.Companion.ManualRunParams?>(null)
     }
+
+    // Reset Smart Search toggle (always OFF by default) and filter sheet on Search exit/open
     LaunchedEffect(inSearch) {
-        if (!wasInSearch && inSearch) {
+        if (!inSearch) {
+            smartSearchEnabled = false
+            mustFilterTags = emptySet()
+            mayFilterTags = emptySet()
+            showTagFilterSheet = false
+            if (wasInSearch) {
+                wasInSearch = false
+                backdropRefreshTick++
+            }
+        } else if (!wasInSearch) {
             wasInSearch = true
+            smartSearchEnabled = false
+        }
+    }
+
+    // Only pause manual indexing / block background indexing when Smart Search is explicitly ON
+    // and not in exclusive `#tag` mode.
+    val clipSearchActive = inSearch &&
+        smartSearchEnabled &&
+        hasInstalledClipModel &&
+        !uiState.searchQuery.trim().startsWith("#") &&
+        uiState.activeTab == GalleryTab.TIMELINE
+    LaunchedEffect(clipSearchActive) {
+        if (!wasClipSearchActive && clipSearchActive) {
+            wasClipSearchActive = true
             com.smartgallery.core.ai.AiIndexingWorker.isSearchActive.set(true)
             val snap = com.smartgallery.core.ai.AiIndexingStateHolder.state.value
             if (snap.phase == com.smartgallery.core.ai.AiIndexJobPhase.RUNNING && snap.isManualRun) {
@@ -466,12 +513,11 @@ fun SmartGalleryApp(
                 com.smartgallery.core.ai.AiIndexingWorker.cancelManualOnly(context, clearPendingAutoDelta = false)
                 viewModel.showStatusMessage("Indexing paused while searching")
             }
-        } else if (wasInSearch && !inSearch) {
-            wasInSearch = false
-            // Release lazy text encoder right after closing Search and refresh glass backdrop
+        } else if (wasClipSearchActive && !clipSearchActive) {
+            wasClipSearchActive = false
+            // Release lazy text encoder right after Smart Search is toggled off or Search exits
             (context.applicationContext as? SmartGalleryApplication)?.mobileClipRuntime?.unloadTextSession()
             com.smartgallery.core.ai.AiIndexingWorker.isSearchActive.set(false)
-            backdropRefreshTick++
             val pending = resumeManualIndexingAfterSearch
             if (pending != null) {
                 com.smartgallery.core.ai.AiIndexingWorker.awaitWorkerIdle()
@@ -601,6 +647,7 @@ fun SmartGalleryApp(
         uiState.activeTab == GalleryTab.TIMELINE -> timelineMedia
         inFolderDetail -> activeFolderMedia
         uiState.activeTab == GalleryTab.FAVORITES -> favoriteMedia
+        inTags && uiState.selectedTag != null -> activeTagMedia
         inVault -> vaultMedia
         inTrash -> trashedMedia
         else -> emptyList()
@@ -619,6 +666,7 @@ fun SmartGalleryApp(
     } else if (
         inSearch &&
         uiState.activeViewerMedia == null &&
+        !showTagFilterSheet &&
         !showTopMenu &&
         !showBatchMoveSheet &&
         !showBatchCopySheet &&
@@ -635,6 +683,8 @@ fun SmartGalleryApp(
 
     val topTitle = when {
         inFolderDetail -> uiState.selectedFolder.orEmpty()
+        inTags && uiState.selectedTag != null -> "#${uiState.selectedTag}"
+        inTags -> "Tags"
         inVault -> "Private Vault"
         inTrash -> "Trash"
         inThemesScreen -> "Themes & customizations"
@@ -794,6 +844,8 @@ fun SmartGalleryApp(
         BackHandler {
             if (inModelsScreen && expandedAiPluginId != null) {
                 expandedAiPluginId = null
+            } else if (inTags && uiState.selectedTag != null) {
+                viewModel.selectTag(null)
             } else {
                 val target = if (inThemesScreen || inModelsScreen) LibrarySection.SETTINGS else LibrarySection.HOME
                 viewModel.openLibrarySection(target)
@@ -948,7 +1000,13 @@ fun SmartGalleryApp(
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                                     }
                                 } else if (inLibrarySubScreen) {
-                                    IconButton(onClick = { viewModel.openLibrarySection(LibrarySection.HOME) }) {
+                                    IconButton(onClick = {
+                                        if (inTags && uiState.selectedTag != null) {
+                                            viewModel.selectTag(null)
+                                        } else {
+                                            viewModel.openLibrarySection(LibrarySection.HOME)
+                                        }
+                                    }) {
                                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                                     }
                                 }
@@ -1288,8 +1346,10 @@ fun SmartGalleryApp(
                                     LibraryHomeContent(
                                         trashedCount = trashedMedia.size,
                                         vaultCount = if (uiState.isVaultUnlocked) vaultMedia.size else null,
+                                        tagCount = tagSummaries.size,
                                         hasAllFiles = hasAllFiles,
                                         hasManageMedia = hasManageMedia,
+                                        onOpenTags = { viewModel.openLibrarySection(LibrarySection.TAGS) },
                                         onOpenVault = { viewModel.openLibrarySection(LibrarySection.VAULT) },
                                         onOpenTrash = { viewModel.openLibrarySection(LibrarySection.TRASH) },
                                         onOpenStorage = { viewModel.openLibrarySection(LibrarySection.STORAGE) },
@@ -1307,6 +1367,25 @@ fun SmartGalleryApp(
                                         onRequestPermissions = { viewModel.requestPermissionPrompt() },
                                         topContentPadding = if (glassActive) effectiveTopPad + 8.dp else 8.dp,
                                         bottomContentPadding = if (glassActive) effectiveBottomPad else 8.dp
+                                    )
+                                }
+
+                                LibrarySection.TAGS -> {
+                                    TagsScreen(
+                                        tagSummaries = tagSummaries,
+                                        selectedTag = uiState.selectedTag,
+                                        tagMedia = activeTagMedia,
+                                        gridColumns = uiState.gridColumns,
+                                        tagsGridState = tagsGridState,
+                                        detailGridState = tagDetailGridState,
+                                        selectedHashes = uiState.selectedHashes,
+                                        onTagClick = { viewModel.selectTag(it) },
+                                        onRenameTag = { oldName, newName -> viewModel.renameManualTag(oldName, newName) },
+                                        onDeleteTag = { tagName -> viewModel.deleteManualTagGlobally(tagName) },
+                                        onColumnsChanged = { viewModel.setGridColumns(it) },
+                                        onMediaClick = { handleMediaClick(it, activeTagMedia, ViewerSource.TAG) },
+                                        onSelectionChanged = { viewModel.setSelectedHashes(it) },
+                                        onMediaLoadError = { viewModel.reportMissingMedia(it.fileHash) }
                                     )
                                 }
 
@@ -1536,11 +1615,24 @@ fun SmartGalleryApp(
             inFolderDetail = inFolderDetail,
             uiState = uiState,
             folders = folders,
+            tagSummaries = tagSummaries,
             timelineSearchResults = timelineSearchResults,
             activeFolderMedia = activeFolderMedia,
             favoriteMedia = favoriteMedia,
             mediaSelectionActions = mediaSelectionActions,
             albumSelectionActions = albumSelectionActions,
+            smartSearchEnabled = smartSearchEnabled,
+            hasInstalledClipModel = hasInstalledClipModel,
+            onToggleSmartSearch = { smartSearchEnabled = !smartSearchEnabled },
+            mustFilterTags = mustFilterTags,
+            mayFilterTags = mayFilterTags,
+            onApplyTagFilters = { must, may ->
+                mustFilterTags = must
+                mayFilterTags = may
+            },
+            showFilterSheet = showTagFilterSheet,
+            onOpenFilterSheet = { showTagFilterSheet = true },
+            onDismissFilterSheet = { showTagFilterSheet = false },
             onSelectAllMedia = handleSelectAllClick,
             onDisplayedMediaChanged = { searchDisplayedMedia = it },
             viewModel = viewModel
@@ -1560,6 +1652,7 @@ fun SmartGalleryApp(
                     ViewerSource.TIMELINE -> timelineMedia
                     ViewerSource.FOLDER -> activeFolderMedia
                     ViewerSource.FAVORITES -> favoriteMedia
+                    ViewerSource.TAG -> activeTagMedia
                     ViewerSource.VAULT -> vaultMedia
                     null -> uiState.activeViewerList
                 }
@@ -1627,6 +1720,11 @@ fun SmartGalleryApp(
                     isCurrentMediaIndexedForAi = isCurrentViewerIndexedForAi,
                     isIndexingSingleMedia = isIndexingSingleViewerMedia,
                     onIndexForSmartSearch = indexSingleMediaForSmartSearch,
+                    activeMediaTags = activeViewerTags,
+                    allTagSummaries = tagSummaries,
+                    tagFeedbackMessage = uiState.tagFeedbackMessage,
+                    onAddTag = { target, rawTag -> viewModel.addManualTag(target.fileHash, rawTag) },
+                    onRemoveTag = { target, tagName -> viewModel.removeManualTag(target.fileHash, tagName) },
                     liquidGlassConfig = uiState.liquidGlass
                 )
             }

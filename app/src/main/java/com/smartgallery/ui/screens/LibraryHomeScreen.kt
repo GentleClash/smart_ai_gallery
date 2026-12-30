@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Search
@@ -38,8 +39,10 @@ import com.smartgallery.ui.components.LibraryRowCard
 fun LibraryHomeContent(
     trashedCount: Int,
     vaultCount: Int?,
+    tagCount: Int = 0,
     hasAllFiles: Boolean,
     hasManageMedia: Boolean,
+    onOpenTags: () -> Unit = {},
     onOpenVault: () -> Unit,
     onOpenTrash: () -> Unit,
     onOpenStorage: () -> Unit,
@@ -57,6 +60,12 @@ fun LibraryHomeContent(
             .padding(start = 16.dp, end = 16.dp, top = topContentPadding, bottom = bottomContentPadding),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        LibraryRowCard(
+            icon = Icons.Default.Label,
+            title = "Tags",
+            subtitle = if (tagCount > 0) "$tagCount tag${if (tagCount == 1) "" else "s"} across your library" else "Group photos with custom #tags",
+            onClick = onOpenTags
+        )
         LibraryRowCard(
             icon = Icons.Default.Lock,
             title = "Private Vault",

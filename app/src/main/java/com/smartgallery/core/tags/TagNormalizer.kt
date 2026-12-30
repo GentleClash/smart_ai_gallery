@@ -1,0 +1,69 @@
+package com.smartgallery.core.tags
+
+import java.util.Locale
+
+/**
+ * Shared constants and normalization rules for manual gallery tags (`media_tags`).
+ *
+ * Manual tags use `tag_category = 1` (`confidence = 1.0f`) and are capped at
+ * [MAX_MANUAL_TAGS_PER_IMAGE] per item so future AI/People categories (`tag_category = 2`, etc.)
+ * are never blocked.
+ */
+object TagNormalizer {
+    const val MANUAL_TAG_CATEGORY = 1
+    const val PEOPLE_TAG_CATEGORY = 2
+    const val MAX_MANUAL_TAGS_PER_IMAGE = 6
+    const val MAX_FILTER_TAGS_PER_BUCKET = 6
+    const val MAX_TAG_LENGTH = 24
+
+    private val WHITESPACE_REGEX = Regex("\\s+")
+
+    /**
+     * Normalizes a user-entered tag:
+     * trim → lowercase → strip leading `#` → collapse whitespace to `_` → strip `#` and `,`
+     * → cap at [MAX_TAG_LENGTH] chars → reject blank (or underscore-only) strings.
+     */
+    fun normalize(raw: String): String? {
+        val cleaned = raw
+            .trim()
+            .lowercase(Locale.ROOT)
+            .trimStart('#')
+            .trim()
+            .replace(WHITESPACE_REGEX, "_")
+            .replace("#", "")
+            .replace(",", "")
+            .take(MAX_TAG_LENGTH)
+            .trim()
+        if (cleaned.isEmpty() || cleaned.all { it == '_' }) return null
+        return cleaned
+    }
+
+    /**
+     * Normalizes a `#tag` search prefix while preserving partial typing.
+     */
+    fun normalizePrefix(raw: String): String? = normalize(raw)
+
+    /**
+     * Formats a compact pill label showing the first matched tag plus `+N` if more matched.
+     */
+    fun formatPillLabel(tags: List<String>): String? {
+        if (tags.isEmpty()) return null
+        val first = tags.first()
+        return if (tags.size == 1) "#$first" else "#$first +${tags.size - 1}"
+    }
+
+    /**
+     * Escapes SQL `LIKE` wildcards for `ESCAPE '\'` prefix queries.
+     */
+    fun escapeLikePrefix(raw: String): String =
+        raw.replace("\\", "\\\\")
+            .replace("%", "\\%")
+            .replace("_", "\\_")
+}
+
+sealed class AddTagResult {
+    data class Added(val tagName: String) : AddTagResult()
+    data class AlreadyExists(val tagName: String) : AddTagResult()
+    data object LimitReached : AddTagResult()
+    data object Invalid : AddTagResult()
+}

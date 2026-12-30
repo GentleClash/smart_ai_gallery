@@ -7,6 +7,7 @@ import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.smartgallery.data.local.dao.GalleryDao
+import com.smartgallery.data.local.dao.TagDao
 import com.smartgallery.data.local.entity.ClusterConstraintEntity
 import com.smartgallery.data.local.entity.DetectedFaceEntity
 import com.smartgallery.data.local.entity.IndexingFailureEntity
@@ -35,6 +36,7 @@ import com.smartgallery.data.local.entity.PersonClusterEntity
 abstract class SmartGalleryDatabase : RoomDatabase() {
 
     abstract fun galleryDao(): GalleryDao
+    abstract fun tagDao(): TagDao
 
     companion object {
         private const val DB_NAME = "smart_ai_gallery.db"
